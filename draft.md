@@ -1,4 +1,6 @@
-# WebAuthn sign extension evidence research — draft 01
+# WebAuthn sign extension evidence research — draft 02
+
+Draft 02 rejects small-order, noncanonical and off-curve Ed25519 public keys before each signature check; draft 01 accepted them.
 
 Status: experimental application research. The source record retains the 2026-11-24 W3C draft head and YubicoLabs v6-SNAPSHOT for historical comparison. Its 2026-11-27 supplement pins W3C WebAuthn PR #2078 while open, non-draft and unmerged, and the published YubicoLabs `sign-extension-v6` tag. Neither source is represented here as an adopted standard or a demonstrated browser/authenticator implementation.
 
