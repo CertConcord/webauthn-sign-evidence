@@ -1,10 +1,10 @@
-import {createHash, createPublicKey, verify} from 'node:crypto';
+import {createHash, verify} from 'node:crypto';
 import {types} from 'node:util';
+import {ed25519PublicKey} from './ed25519-public-key.mjs';
 
 const utf8 = new TextDecoder('utf-8', {fatal: true});
 const label = Buffer.alloc(7);
 label.write('CCWSL1\0', 'ascii');
-const spkiPrefix = Buffer.from('302a300506032b6570032100', 'hex');
 const artifactFormat = 'synthetic-one-partial-tile-proof-v1';
 const artifactKeys = ['format', 'entryIndex', 'checkpointNoteBase64',
   'entryBundleBase64', 'levelZeroTileBase64', 'inclusionPathHex',
@@ -157,8 +157,7 @@ function signedCheckpoint(rawBytes, trust) {
   if (typeof trust.keyIdHex !== 'string' || !/^[0-9a-f]{8}$/.test(trust.keyIdHex))
     throw new TypeError('Trusted log key ID must be four lowercase hex bytes');
   const keyId = Buffer.from(trust.keyIdHex, 'hex');
-  const key = createPublicKey({key: Buffer.concat([spkiPrefix, publicKey]),
-    format: 'der', type: 'spki'});
+  const key = ed25519PublicKey(publicKey, 'trusted log public key');
   let matched = false;
   const seenSignatures = new Set();
   for (const line of signatures) {

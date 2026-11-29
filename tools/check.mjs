@@ -74,6 +74,14 @@ const assertion = json('vectors/assertion-shape.json');
 for (const field of ['challengeHex', 'authenticatorDataHex', 'clientDataJSONHex',
   'assertionInputSha256', 'credentialPublicKeySpkiDerHex', 'assertionSignatureHex'])
   assert.match(assertion[field], /^(?:[a-f0-9]{2})+$/, field);
+const keyBoundary = json('vectors/ed25519-public-key-boundary.json');
+assert.equal(keyBoundary.smallOrderPoints.length, 8);
+assert.equal(keyBoundary.anyInputSignature.identityEncodingsHex.length, 3);
+for (const hex of [...keyBoundary.smallOrderPoints, ...keyBoundary.nonCanonicalEncodings,
+  ...keyBoundary.notOnCurve].map(item => item.publicKeyHex)
+  .concat(keyBoundary.anyInputSignature.identityEncodingsHex))
+  assert.match(hex, /^[a-f0-9]{64}$/);
+assert.match(keyBoundary.anyInputSignature.signatureHex, /^[a-f0-9]{128}$/);
 
 function walk(directory = '') {
   for (const entry of readdirSync(join(root, directory), {withFileTypes: true})) {

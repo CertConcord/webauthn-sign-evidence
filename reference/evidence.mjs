@@ -1,6 +1,6 @@
-import {createPublicKey, verify} from 'node:crypto';
+import {verify} from 'node:crypto';
+import {ed25519PublicKey} from './ed25519-public-key.mjs';
 
-const spkiPrefix = Buffer.from('302a300506032b6570032100', 'hex');
 const cosePrefix = Buffer.from('a4010103272006215820', 'hex');
 const hex = value => {
   if (typeof value !== 'string' || !/^(?:[a-f0-9]{2})+$/.test(value))
@@ -18,10 +18,8 @@ export function inspectSyntheticOperation(record, requiredPolicy, verifierFacts 
   if (coseKey.length !== cosePrefix.length + 32 ||
       !coseKey.subarray(0, cosePrefix.length).equals(cosePrefix))
     throw new TypeError('Unexpected synthetic COSE_Key shape');
-  const key = createPublicKey({
-    key: Buffer.concat([spkiPrefix, coseKey.subarray(cosePrefix.length)]),
-    format: 'der', type: 'spki',
-  });
+  const key = ed25519PublicKey(coseKey.subarray(cosePrefix.length),
+    'synthetic COSE_Key public key');
   const signatureMathValid = verify(null, hex(operation.tbsHex), key,
     hex(operation.signatureHex));
   // The recorded request is evidence, not the verifier's policy authority.
