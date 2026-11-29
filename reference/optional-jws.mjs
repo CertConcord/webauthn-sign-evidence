@@ -1,5 +1,6 @@
 import {createHash, createPublicKey, verify} from 'node:crypto';
 import {types} from 'node:util';
+import {ed25519PublicKey, ed25519RawPublicKey} from './ed25519-public-key.mjs';
 
 const strictUtf8 = new TextDecoder('utf-8', {fatal: true, ignoreBOM: true});
 
@@ -26,8 +27,10 @@ export function prepareSyntheticCompactJws(protectedHeaderBytes, payloadBytes) {
       const publicKey = createPublicKey({
         key: ownedBytes(publicKeySpkiDer, 'public key'), format: 'der', type: 'spki',
       });
-      if (publicKey.asymmetricKeyType !== 'ed25519' || signature.length !== 64 ||
-          !verify(null, signingInput, publicKey, signature))
+      if (publicKey.asymmetricKeyType !== 'ed25519')
+        throw new TypeError('Signature does not verify over the exact JWS signing input');
+      ed25519PublicKey(ed25519RawPublicKey(publicKey), 'public key');
+      if (signature.length !== 64 || !verify(null, signingInput, publicKey, signature))
         throw new TypeError('Signature does not verify over the exact JWS signing input');
       const completeBytes = ownedBytes(Buffer.concat([
         signingInput, Buffer.from('.', 'ascii'),

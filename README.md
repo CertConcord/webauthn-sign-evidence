@@ -44,6 +44,8 @@ The [resizable-view snapshot vector](vectors/source-v6-cbor-shrink-snapshot.json
 
 The [comparison-only args parameter vector](vectors/source-v6-cose-args-parameter-conditional.json) fixes ten raw-byte cases for the pinned proposals' conditional error order 5→6→7→8. A separately supplied decoder result and algorithm policy choose whether HashEdDSA context `-1` must be explicit or may use an empty default; the same missing-context bytes then yield different conditional results. The cited WG `-02` draft presents `-303` only as a requested example value with its assignment listed as `TBD`. This model does not decode nested args, verify the placeholder key handle, sign, or claim real authenticator error behavior.
 
+The [Ed25519 public-key boundary vector](vectors/ed25519-public-key-boundary.json) covers the key used by each signature check. OpenSSL imports small-order, non-canonical and off-curve encodings, and accepts one fixed signature over any input under an identity key. The operation evidence, compact JWS and log trust policy now reject those keys before verifying a signature, while the fixture keys and freshly generated keys still pass.
+
 Run with Node.js 24.15 or later and OpenSSL 3.x on `PATH`:
 
     npm run check
