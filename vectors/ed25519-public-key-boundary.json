@@ -27,6 +27,10 @@
       "eeffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f",
       "0100000000000000000000000000000000000000000000000000000000000080"
     ],
-    "alternatePayloadHex": "00ff43657274436f6e636f7264204a57532076320a"
+    "alternatePayloadHex": "00ff43657274436f6e636f7264204a57532076320a",
+    "observedRuntimeVerification": [
+      {"node": "24.15.0", "openssl": "3.5.5", "acceptsUnrelatedInputs": true},
+      {"node": "24.22.3", "openssl": "3.5.9", "acceptsUnrelatedInputs": false}
+    ]
   }
 }

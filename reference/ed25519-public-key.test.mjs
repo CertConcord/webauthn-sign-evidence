@@ -70,12 +70,15 @@ test('noncanonical and off-curve encodings import into Node yet fail the key che
   }
 });
 
-test('one signature verifies over unrelated inputs under each identity encoding', () => {
+test('identity keys fail the key check whatever the runtime verifier decides', () => {
   assert.notDeepEqual(signingInputs[0], signingInputs[1]);
+  const observed = vector.anyInputSignature.observedRuntimeVerification
+    .find(item => item.openssl === process.versions.openssl);
   for (const hex of vector.anyInputSignature.identityEncodingsHex) {
     const raw = bytes(hex);
-    for (const input of signingInputs)
-      assert.equal(verify(null, input, nodeKey(raw), anySignature), true);
+    const results = signingInputs.map(input => verify(null, input, nodeKey(raw), anySignature));
+    assert.equal(results[0], results[1], hex);
+    if (observed) assert.equal(results[0], observed.acceptsUnrelatedInputs, hex);
     assert.deepEqual(ed25519RawPublicKey(nodeKey(raw)), raw);
     for (const payload of [jwsVector.payloadHex, vector.anyInputSignature.alternatePayloadHex])
       assert.throws(() => prepareSyntheticCompactJws(header, bytes(payload))
