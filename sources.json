@@ -72,6 +72,16 @@
       "url": "https://github.com/YubicoLabs/webauthn-sign-extension/blob/7dcd66cb9a4a75c9f2a654ba90cfdbcf8e22e24f/index.bs",
       "sha256": "b7245023b9bb17fc7092de5d5958bfeed4a14ce91da53a5d990b5f9f56ba7e2c",
       "bytes": 757213
+    },
+    {
+      "id": "yubicoExplainerV6",
+      "repository": "YubicoLabs/webauthn-sign-extension",
+      "tag": "sign-extension-v6",
+      "commit": "7dcd66cb9a4a75c9f2a654ba90cfdbcf8e22e24f",
+      "path": "explainers/raw-signing-extension.md",
+      "url": "https://github.com/YubicoLabs/webauthn-sign-extension/blob/7dcd66cb9a4a75c9f2a654ba90cfdbcf8e22e24f/explainers/raw-signing-extension.md",
+      "sha256": "1a238c521c126f853bb92d8c41ef98418a468c45d621d5982f03b6c9ad922236",
+      "bytes": 25063
     }
   ],
   "relatedIetfDrafts": [
