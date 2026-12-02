@@ -3,11 +3,37 @@ import {types} from 'node:util';
 import {ed25519SpkiPublicKey} from './ed25519-public-key.mjs';
 
 const strictUtf8 = new TextDecoder('utf-8', {fatal: true, ignoreBOM: true});
+const byteViewPrototype = Object.getPrototypeOf(Uint8Array.prototype);
+const nativeByteLength = Object.getOwnPropertyDescriptor(
+  byteViewPrototype, 'byteLength').get;
+const nativeByteOffset = Object.getOwnPropertyDescriptor(
+  byteViewPrototype, 'byteOffset').get;
+const nativeBuffer = Object.getOwnPropertyDescriptor(
+  byteViewPrototype, 'buffer').get;
 
 function ownedBytes(value, name) {
   if (!types.isUint8Array(value))
     throw new TypeError(`${name} must be native bytes`);
   return Buffer.from(new Uint8Array(value).buffer);
+}
+
+function ownedSignatureBytes(value) {
+  const length = nativeByteLength.call(value);
+  if (length !== 64)
+    throw new TypeError('Signature does not verify over the exact JWS signing input');
+  const source = new Uint8Array(nativeBuffer.call(value),
+    nativeByteOffset.call(value), length);
+  const owned = Buffer.alloc(length);
+  if (nativeByteLength.call(source) !== length)
+    throw new TypeError('Signature changed during snapshot copy');
+  try {
+    Uint8Array.prototype.set.call(owned, source);
+  } catch (cause) {
+    throw new TypeError('Signature changed during snapshot copy', {cause});
+  }
+  if (nativeByteLength.call(source) !== length)
+    throw new TypeError('Signature changed during snapshot copy');
+  return owned;
 }
 
 // A synthetic Ed25519-only application option, not a WebAuthn extension output.
@@ -23,9 +49,11 @@ export function prepareSyntheticCompactJws(protectedHeaderBytes, payloadBytes) {
   return Object.freeze({
     toBeSignedBytes: () => ownedBytes(signingInput, 'JWS signing input'),
     complete(signatureBytes, publicKeySpkiDer) {
-      const signature = ownedBytes(signatureBytes, 'signature');
+      if (!types.isUint8Array(signatureBytes))
+        throw new TypeError('signature must be native bytes');
       const publicKey = ed25519SpkiPublicKey(publicKeySpkiDer, 'public key');
-      if (signature.length !== 64 || !verify(null, signingInput, publicKey, signature))
+      const signature = ownedSignatureBytes(signatureBytes);
+      if (!verify(null, signingInput, publicKey, signature))
         throw new TypeError('Signature does not verify over the exact JWS signing input');
       const completeBytes = ownedBytes(Buffer.concat([
         signingInput, Buffer.from('.', 'ascii'),

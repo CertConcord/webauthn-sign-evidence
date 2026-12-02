@@ -1,6 +1,8 @@
-# WebAuthn sign extension evidence research — draft 04
+# WebAuthn sign extension evidence research — draft 05
 
-Draft 04 checks the fixed raw Ed25519 key length and synthetic COSE_Key and signature hex shapes before copying or decoding. Draft 03 required complete Ed25519 SPKI DER for the synthetic compact JWS public key; draft 02 added Ed25519 point checks for each signature check.
+Draft 05 fixes the 64-byte signature copy range in the synthetic compact JWS. Draft 04 checked the fixed raw Ed25519 key length and synthetic COSE_Key and signature hex shapes before copying or decoding. Draft 03 required complete Ed25519 SPKI DER for the synthetic compact JWS public key; draft 02 added Ed25519 point checks for each signature check.
+
+The [compact JWS signature admission vector](vectors/optional-jws-signature-admission.json) fixes the valid 64-byte signature and its complete-byte imprint. The `complete` entry reads intrinsic signature length before a private copy, rejects 63-, 65- and 100,000-byte inputs without copying, and copies exactly 64 bytes from a length-tracking view even if its backing grows. A shrinking source view is rejected before a partial signature can be retained. A distinct 64-byte signature still reaches verification and fails. This is a local Ed25519 application choice; the original synthetic JWS retains the same signed input, signature bytes and imprint.
 
 Status: experimental application research. The source record retains the 2026-11-24 W3C draft head and YubicoLabs v6-SNAPSHOT for historical comparison. Its 2026-11-27 supplement pins W3C WebAuthn PR #2078 while open, non-draft and unmerged, and the published YubicoLabs `sign-extension-v6` tag. Neither source is represented here as an adopted standard or a demonstrated browser/authenticator implementation.
 
