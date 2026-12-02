@@ -64,6 +64,8 @@
     {"id": "later-timestamp-changed-jws", "expected": "BOTH_MISMATCH"},
     {"id": "later-timestamp-changed-request-or-response", "expected": "SECOND_TRANSACTION_REVALIDATION_REQUIRED"},
     {"id": "later-timestamp-record-roundtrip", "expected": "EXACT_SNAPSHOT_AND_OWNED_BYTES_PRESERVED"},
+    {"id": "valid-first-transaction-replacement", "expected": "THREE_VALID_PAIRS_SHARE_JWS_IMPRINT_BUT_SELECT_DISTINCT_OUTER_SNAPSHOTS"},
+    {"id": "valid-first-transaction-original-later-response", "expected": "MATCHES_ONLY_ORIGINAL_OUTER_SNAPSHOT"},
     {"id": "later-record-field-native-extent-growth", "expected": "THREE_ORIGINAL_FIELD_DIGESTS_RETAINED"},
     {"id": "later-record-field-native-extent-shrink", "expected": "THREE_PARTIAL_FIELD_COPIES_REJECTED"},
     {"id": "later-record-offset-outer-snapshot", "expected": "ORIGINAL_2538_SNAPSHOT_BYTES_RETAINED"},
