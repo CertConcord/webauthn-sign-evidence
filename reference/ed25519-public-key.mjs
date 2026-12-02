@@ -10,6 +10,21 @@ const nativeByteOffset = Object.getOwnPropertyDescriptor(
   byteViewPrototype, 'byteOffset').get;
 const nativeBuffer = Object.getOwnPropertyDescriptor(
   byteViewPrototype, 'buffer').get;
+function fixedKeyBytes(value, name, expectedLength, lengthError) {
+  if (!types.isUint8Array(value))
+    throw new TypeError(`${name} must be native bytes`);
+  const length = nativeByteLength.call(value);
+  if (length !== expectedLength) throw new TypeError(lengthError);
+  const source = new Uint8Array(nativeBuffer.call(value),
+    nativeByteOffset.call(value), length);
+  const owned = Buffer.alloc(length);
+  if (nativeByteLength.call(source) !== length)
+    throw new TypeError(`${name} changed during snapshot copy`);
+  owned.set(source);
+  if (nativeByteLength.call(source) !== length)
+    throw new TypeError(`${name} changed during snapshot copy`);
+  return owned;
+}
 const mod = value => ((value % p) + p) % p;
 const power = (base, exponent) => {
   let result = 1n;
@@ -48,10 +63,7 @@ function double([x, y]) {
 
 // Rejects keys for which one signature can verify over unrelated inputs.
 export function ed25519PublicKey(rawBytes, name) {
-  if (!types.isUint8Array(rawBytes))
-    throw new TypeError(`${name} must be native bytes`);
-  const raw = Buffer.from(new Uint8Array(rawBytes).buffer);
-  if (raw.length !== 32) throw new TypeError(`${name} must be 32 bytes`);
+  const raw = fixedKeyBytes(rawBytes, name, 32, `${name} must be 32 bytes`);
   const point = decodePoint(raw);
   if (point === null)
     throw new TypeError(`${name} is not a canonical Ed25519 point`);
@@ -63,19 +75,8 @@ export function ed25519PublicKey(rawBytes, name) {
 }
 
 export function ed25519SpkiPublicKey(spkiDerBytes, name) {
-  if (!types.isUint8Array(spkiDerBytes))
-    throw new TypeError(`${name} must be native bytes`);
-  const length = nativeByteLength.call(spkiDerBytes);
-  if (length !== spkiPrefix.length + 32)
-    throw new TypeError(`${name} must be exact Ed25519 SPKI DER`);
-  const source = new Uint8Array(nativeBuffer.call(spkiDerBytes),
-    nativeByteOffset.call(spkiDerBytes), length);
-  const der = Buffer.alloc(length);
-  if (nativeByteLength.call(source) !== length)
-    throw new TypeError(`${name} changed during snapshot copy`);
-  der.set(source);
-  if (nativeByteLength.call(source) !== length)
-    throw new TypeError(`${name} changed during snapshot copy`);
+  const der = fixedKeyBytes(spkiDerBytes, name, spkiPrefix.length + 32,
+    `${name} must be exact Ed25519 SPKI DER`);
   if (!der.subarray(0, spkiPrefix.length).equals(spkiPrefix))
     throw new TypeError(`${name} must be exact Ed25519 SPKI DER`);
   return ed25519PublicKey(der.subarray(spkiPrefix.length), name);
