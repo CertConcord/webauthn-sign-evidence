@@ -3,6 +3,13 @@ import {types} from 'node:util';
 
 const p = 2n ** 255n - 19n;
 const spkiPrefix = Buffer.from('302a300506032b6570032100', 'hex');
+const byteViewPrototype = Object.getPrototypeOf(Uint8Array.prototype);
+const nativeByteLength = Object.getOwnPropertyDescriptor(
+  byteViewPrototype, 'byteLength').get;
+const nativeByteOffset = Object.getOwnPropertyDescriptor(
+  byteViewPrototype, 'byteOffset').get;
+const nativeBuffer = Object.getOwnPropertyDescriptor(
+  byteViewPrototype, 'buffer').get;
 const mod = value => ((value % p) + p) % p;
 const power = (base, exponent) => {
   let result = 1n;
@@ -53,6 +60,25 @@ export function ed25519PublicKey(rawBytes, name) {
     throw new TypeError(`${name} has small order`);
   return createPublicKey({key: Buffer.concat([spkiPrefix, raw]),
     format: 'der', type: 'spki'});
+}
+
+export function ed25519SpkiPublicKey(spkiDerBytes, name) {
+  if (!types.isUint8Array(spkiDerBytes))
+    throw new TypeError(`${name} must be native bytes`);
+  const length = nativeByteLength.call(spkiDerBytes);
+  if (length !== spkiPrefix.length + 32)
+    throw new TypeError(`${name} must be exact Ed25519 SPKI DER`);
+  const source = new Uint8Array(nativeBuffer.call(spkiDerBytes),
+    nativeByteOffset.call(spkiDerBytes), length);
+  const der = Buffer.alloc(length);
+  if (nativeByteLength.call(source) !== length)
+    throw new TypeError(`${name} changed during snapshot copy`);
+  der.set(source);
+  if (nativeByteLength.call(source) !== length)
+    throw new TypeError(`${name} changed during snapshot copy`);
+  if (!der.subarray(0, spkiPrefix.length).equals(spkiPrefix))
+    throw new TypeError(`${name} must be exact Ed25519 SPKI DER`);
+  return ed25519PublicKey(der.subarray(spkiPrefix.length), name);
 }
 
 export function ed25519RawPublicKey(keyObject) {
