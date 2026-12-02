@@ -110,6 +110,17 @@ assert.notEqual(keyAdmission.syntheticCoseKey.nonLowercaseHex,
 assert.equal(keyAdmission.oversizedHex.octetHex, 'ab');
 assert.equal(keyAdmission.oversizedHex.repeatCount, 100000);
 assert.match(keyAdmission.oversizedHex.sha256, /^[a-f0-9]{64}$/);
+assert.equal(keyAdmission.syntheticSignature.exactHex,
+  operation.signingOperation.signatureHex);
+assert.deepEqual(['shortHex', 'exactHex', 'longHex'].map(field =>
+  keyAdmission.syntheticSignature[field].length), [126, 128, 130]);
+assert.equal(keyAdmission.syntheticSignature.shortHex,
+  keyAdmission.syntheticSignature.exactHex.slice(0, -2));
+assert.equal(keyAdmission.syntheticSignature.longHex,
+  keyAdmission.syntheticSignature.exactHex + '00');
+assert.match(keyAdmission.syntheticSignature.sameWidthInvalidHex, /^[a-f0-9]{128}$/);
+assert.notEqual(keyAdmission.syntheticSignature.sameWidthInvalidHex,
+  keyAdmission.syntheticSignature.exactHex);
 const spkiBoundary = json('vectors/optional-jws-spki-boundary.json');
 const jws = json('vectors/optional-jws.json');
 assert.equal(spkiBoundary.canonicalSpkiDerHex, jws.publicKeySpkiDerHex);

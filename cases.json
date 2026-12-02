@@ -7,6 +7,8 @@
     {"id": "raw-ed25519-key-precopy-length", "expected": "ONLY_EXACT_32_BYTES_COPIED"},
     {"id": "raw-ed25519-key-growth", "expected": "ORIGINAL_32_BYTES_RETAINED"},
     {"id": "synthetic-cose-key-predecode-shape", "expected": "ONLY_EXACT_42_BYTES_DECODED"},
+    {"id": "synthetic-signature-predecode-length", "expected": "ONLY_64_BYTE_SIGNATURES_DECODED"},
+    {"id": "synthetic-signature-syntax-tbs-and-policy", "expected": "ORIGINAL_TYPE_ERROR_AND_INDEPENDENT_POLICY_FINDINGS"},
     {"id": "digest-instead-of-original-tbs", "expected": "INVALID"},
     {"id": "utf8-reencoding", "expected": "INVALID"},
     {"id": "assertion-signature-is-not-direct-signature", "expected": "INVALID"},

@@ -23,8 +23,13 @@ export function inspectSyntheticOperation(record, requiredPolicy, verifierFacts 
     throw new TypeError('Unexpected synthetic COSE_Key shape');
   const key = ed25519PublicKey(coseKey.subarray(cosePrefix.length),
     'synthetic COSE_Key public key');
-  const signatureMathValid = verify(null, hex(operation.tbsHex), key,
-    hex(operation.signatureHex));
+  const tbs = hex(operation.tbsHex);
+  const signatureHex = operation.signatureHex;
+  if (typeof signatureHex !== 'string' ||
+      !/^(?:[a-f0-9]{2})+$/.test(signatureHex))
+    throw new TypeError('Expected nonempty lowercase octet hex');
+  const signatureMathValid = signatureHex.length === 128 &&
+    verify(null, tbs, key, hex(signatureHex));
   // The recorded request is evidence, not the verifier's policy authority.
   if (requiredPolicy === null || typeof requiredPolicy !== 'object' ||
       Array.isArray(requiredPolicy))
