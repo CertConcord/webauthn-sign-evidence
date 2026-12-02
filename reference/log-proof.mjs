@@ -17,13 +17,35 @@ const nativeByteOffset = Object.getOwnPropertyDescriptor(
   byteViewPrototype, 'byteOffset').get;
 const nativeBuffer = Object.getOwnPropertyDescriptor(
   byteViewPrototype, 'buffer').get;
+const NativeUint8Array = Uint8Array;
+const nativeSet = Uint8Array.prototype.set;
 const sha256 = bytes => createHash('sha256').update(bytes).digest();
 const nodeHash = (left, right) => sha256(Buffer.concat([Buffer.from([1]), left, right]));
 const leafHash = entry => sha256(Buffer.concat([Buffer.from([0]), entry]));
 
 function bytes(value, name, bound) {
   if (!types.isUint8Array(value)) throw new TypeError(name + ' must be native bytes');
-  if (!bound) return Buffer.from(new Uint8Array(value).buffer);
+  if (!bound) {
+    const length = nativeByteLength.call(value);
+    let source;
+    try {
+      source = new NativeUint8Array(nativeBuffer.call(value),
+        nativeByteOffset.call(value), length);
+    } catch (cause) {
+      throw new TypeError(name + ' changed during snapshot copy', {cause});
+    }
+    const owned = Buffer.alloc(length);
+    if (nativeByteLength.call(source) !== length)
+      throw new TypeError(name + ' changed during snapshot copy');
+    try {
+      nativeSet.call(owned, source);
+    } catch (cause) {
+      throw new TypeError(name + ' changed during snapshot copy', {cause});
+    }
+    if (nativeByteLength.call(source) !== length)
+      throw new TypeError(name + ' changed during snapshot copy');
+    return owned;
+  }
   const offset = nativeByteOffset.call(value);
   const backing = nativeBuffer.call(value);
   const length = nativeByteLength.call(value);
