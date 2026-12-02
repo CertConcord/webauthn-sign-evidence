@@ -26,6 +26,8 @@ The [derived log input boundary vector](vectors/log-derived-input-boundary.json)
 
 A separate [seven-leaf example](vectors/log-proof-rfc6962-example.json) uses the fixed RFC 6962 proof topology with synthetic entry bytes and test-only signed checkpoints. Its 3→7, 4→7 and 6→7 paths test different consistency shapes against one current tree; changed path nodes fail. The private test key is not published.
 
+The [signed path-count boundary vector](vectors/log-path-count-boundary.json) reuses the existing signed five- and seven-entry fixtures. The direct verifier separately derives each inclusion and consistency path's exact node count before reading its supplied nodes. Short, long and invalid reported lengths fail before node decoding; right-length altered nodes still fail against the signed Merkle roots. This limits path decoding work for an overlong supplied array. It does not establish a deployed log, trusted checkpoint policy or resource-exhaustion protection for the complete verifier.
+
 The application log-entry label, each returned 39-byte entry and every restored proof byte field have separate, exact-sized backing stores. A caller holding a returned buffer cannot change another field, a later entry or the label used for a proof check through Node's shared Buffer pool.
 
 An [additive v6/W3C source-model vector](vectors/source-v6-model.json) tests parent/child algorithm support-list positions, the distinct errors for an unsupported pair and an unavailable algorithm, candidate order, and signing-child self-attestation fallback. It compares the result with the historical Framework PSCP format gate.
