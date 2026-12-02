@@ -6,6 +6,8 @@ Evidence research for applications that use the proposed WebAuthn `sign` extensi
 
 The synthetic JWS accepts genuine byte arrays and subviews at its construction boundary. It retains and returns separate, exact-sized byte stores so a caller cannot change the frozen signing input, completed JWS or imprint through a returned buffer.
 
+The [preparation extent vector](vectors/optional-jws-prepare-extent.json) fixes the original protected header and payload ranges before they are privately copied into the JWS Signing Input. Growth of either length-tracking source after admission retains the original signed bytes and complete JWS imprint; shrinkage rejects a partial copy. A genuine offset payload view preserves its exact original content.
+
 The [Ed25519 SPKI byte vector](vectors/optional-jws-spki-boundary.json) fixes the synthetic verifier's complete 44-byte DER key encoding. The verifier rejects trailing data and alternate encodings before checking a signature. The accepted key produces the original compact JWS and timestamp imprint.
 
 The [compact JWS signature admission vector](vectors/optional-jws-signature-admission.json) fixes the 64-byte Ed25519 signature copied into the completed JWS. Short, long and oversized inputs are rejected before copying; a length-tracking view that grows after admission retains the original 64-byte signature and the same complete JWS imprint. A shrinking source view is rejected before retaining a partial copy.

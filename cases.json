@@ -26,6 +26,8 @@
     {"id": "optional-jws-later-outer-proof", "expected": "ORIGINAL_IMPRINT_UNCHANGED"},
     {"id": "optional-jws-independent-backing", "expected": "RETURNED_VIEWS_CANNOT_CHANGE_FROZEN_JWS_OR_EACH_OTHER"},
     {"id": "optional-jws-native-byte-admission", "expected": "REAL_SUBVIEWS_ACCEPTED_IMPLICIT_ENCODING_REJECTED"},
+    {"id": "optional-jws-preparation-input-growth", "expected": "ORIGINAL_SIGNING_INPUT_AND_IMPRINT"},
+    {"id": "optional-jws-preparation-input-shrink", "expected": "PARTIAL_HEADER_OR_PAYLOAD_REJECTED"},
     {"id": "optional-jws-exact-spki-der", "expected": "CANONICAL_KEY_ORIGINAL_JWS_AND_IMPRINT"},
     {"id": "optional-jws-signature-precopy-length", "expected": "ONLY_64_BYTE_SIGNATURE_COPIED"},
     {"id": "optional-jws-signature-growth", "expected": "ORIGINAL_64_BYTES_RETAINED"},

@@ -14,7 +14,25 @@ const nativeBuffer = Object.getOwnPropertyDescriptor(
 function ownedBytes(value, name) {
   if (!types.isUint8Array(value))
     throw new TypeError(`${name} must be native bytes`);
-  return Buffer.from(new Uint8Array(value).buffer);
+  const length = nativeByteLength.call(value);
+  let source;
+  try {
+    source = new Uint8Array(nativeBuffer.call(value),
+      nativeByteOffset.call(value), length);
+  } catch (cause) {
+    throw new TypeError(`${name} changed during snapshot copy`, {cause});
+  }
+  const owned = Buffer.alloc(length);
+  if (nativeByteLength.call(source) !== length)
+    throw new TypeError(`${name} changed during snapshot copy`);
+  try {
+    Uint8Array.prototype.set.call(owned, source);
+  } catch (cause) {
+    throw new TypeError(`${name} changed during snapshot copy`, {cause});
+  }
+  if (nativeByteLength.call(source) !== length)
+    throw new TypeError(`${name} changed during snapshot copy`);
+  return owned;
 }
 
 function ownedSignatureBytes(value) {
