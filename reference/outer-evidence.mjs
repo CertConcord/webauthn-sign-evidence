@@ -7,14 +7,40 @@ const keys = ['format', 'compactJwsBase64', 'timestampRequestDerBase64',
 const strictUtf8 = new TextDecoder('utf-8', {fatal: true});
 const sha256 = value => createHash('sha256').update(value).digest('hex');
 const jsonString = /"(?:[^"\\\x00-\x1f]|\\(?:["\\/bfnrt]|u[0-9a-fA-F]{4}))*"/y;
+const byteViewPrototype = Object.getPrototypeOf(Uint8Array.prototype);
+const nativeByteLength = Object.getOwnPropertyDescriptor(
+  byteViewPrototype, 'byteLength').get;
+const nativeByteOffset = Object.getOwnPropertyDescriptor(
+  byteViewPrototype, 'byteOffset').get;
+const nativeBuffer = Object.getOwnPropertyDescriptor(
+  byteViewPrototype, 'buffer').get;
+const NativeUint8Array = Uint8Array;
+const nativeSet = Uint8Array.prototype.set;
 
 function copyBytes(value, name) {
   if (!types.isUint8Array(value))
     throw new TypeError(`${name} must be nonempty bytes`);
-  const snapshot = new Uint8Array(value);
-  if (snapshot.byteLength === 0)
+  const length = nativeByteLength.call(value);
+  if (length === 0)
     throw new TypeError(name + ' must be nonempty bytes');
-  return Buffer.from(snapshot.buffer);
+  let source;
+  try {
+    source = new NativeUint8Array(nativeBuffer.call(value),
+      nativeByteOffset.call(value), length);
+  } catch (cause) {
+    throw new TypeError(`${name} changed during snapshot copy`, {cause});
+  }
+  const snapshot = Buffer.alloc(length);
+  if (nativeByteLength.call(source) !== length)
+    throw new TypeError(`${name} changed during snapshot copy`);
+  try {
+    nativeSet.call(snapshot, source);
+  } catch (cause) {
+    throw new TypeError(`${name} changed during snapshot copy`, {cause});
+  }
+  if (nativeByteLength.call(source) !== length)
+    throw new TypeError(`${name} changed during snapshot copy`);
+  return snapshot;
 }
 
 function decodeBase64(value, name, optional = false) {
