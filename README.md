@@ -8,6 +8,8 @@ The synthetic JWS accepts genuine byte arrays and subviews at its construction b
 
 The [Ed25519 SPKI byte vector](vectors/optional-jws-spki-boundary.json) fixes the synthetic verifier's complete 44-byte DER key encoding. The verifier rejects trailing data and alternate encodings before checking a signature. The accepted key produces the original compact JWS and timestamp imprint.
 
+The [compact JWS signature admission vector](vectors/optional-jws-signature-admission.json) fixes the 64-byte Ed25519 signature copied into the completed JWS. Short, long and oversized inputs are rejected before copying; a length-tracking view that grows after admission retains the original 64-byte signature and the same complete JWS imprint. A shrinking source view is rejected before retaining a partial copy.
+
 The synthetic response tests also isolate the TSA certificate identifier from the CMS signature by substituting a same-key test certificate. A fixed test verification epoch keeps the certificate replay reproducible.
 
 An [additional signed-response vector](vectors/optional-jws-valid-imprint-mismatch.json) uses a separately issued test token for the valid reserialized compact JWS. The two requests differ only in their 32-byte message imprint. Its CMS signature and alternate request verify under the test root, while the same response rejects the original request and JWS for the changed imprint. Its fixed certificate replay epoch follows the token's recorded `genTime`.
