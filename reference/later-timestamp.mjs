@@ -4,14 +4,40 @@ import {restoreSyntheticOuterEvidence} from './outer-evidence.mjs';
 
 const magic = Buffer.from('CCS2', 'ascii');
 const sha256 = bytes => createHash('sha256').update(bytes).digest('hex');
+const byteViewPrototype = Object.getPrototypeOf(Uint8Array.prototype);
+const nativeByteLength = Object.getOwnPropertyDescriptor(
+  byteViewPrototype, 'byteLength').get;
+const nativeByteOffset = Object.getOwnPropertyDescriptor(
+  byteViewPrototype, 'byteOffset').get;
+const nativeBuffer = Object.getOwnPropertyDescriptor(
+  byteViewPrototype, 'buffer').get;
+const NativeUint8Array = Uint8Array;
+const nativeSet = Uint8Array.prototype.set;
 
 function ownedBytes(value, name) {
   if (!types.isUint8Array(value))
     throw new TypeError(name + ' must be nonempty native bytes');
-  const snapshot = new Uint8Array(value);
-  if (snapshot.byteLength === 0)
+  const length = nativeByteLength.call(value);
+  if (length === 0)
     throw new TypeError(name + ' must be nonempty native bytes');
-  return Buffer.from(snapshot.buffer);
+  let source;
+  try {
+    source = new NativeUint8Array(nativeBuffer.call(value),
+      nativeByteOffset.call(value), length);
+  } catch (cause) {
+    throw new TypeError(`${name} changed during snapshot copy`, {cause});
+  }
+  const snapshot = Buffer.alloc(length);
+  if (nativeByteLength.call(source) !== length)
+    throw new TypeError(`${name} changed during snapshot copy`);
+  try {
+    nativeSet.call(snapshot, source);
+  } catch (cause) {
+    throw new TypeError(`${name} changed during snapshot copy`, {cause});
+  }
+  if (nativeByteLength.call(source) !== length)
+    throw new TypeError(`${name} changed during snapshot copy`);
+  return snapshot;
 }
 
 function lengthField(bytes) {

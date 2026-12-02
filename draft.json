@@ -1,6 +1,6 @@
 {
   "name": "WebAuthn sign extension evidence research",
-  "edition": "draft-08",
+  "edition": "draft-09",
   "status": "experimental",
   "kind": "application-evidence-research",
   "stable": false,
