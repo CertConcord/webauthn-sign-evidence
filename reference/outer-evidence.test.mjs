@@ -83,6 +83,7 @@ test('outer serialization and noncanonical JSON rendering preserve every inner o
   assert.notEqual(sha256(serialized), sha256(rendered));
   for (const outerBytes of [serialized, rendered]) {
     const recovered = restoreSyntheticOuterEvidence(outerBytes);
+    assert.deepEqual(recovered.serializeBytes(), outerBytes);
     assert.deepEqual(recovered.compactJwsBytes(), artifact);
     assert.deepEqual(recovered.timestampRequestDerBytes(), request);
     assert.deepEqual(recovered.timestampResponseDerBytes(), response);
@@ -90,6 +91,35 @@ test('outer serialization and noncanonical JSON rendering preserve every inner o
     assert.deepEqual(recovered.fingerprints(), withLog.fingerprints());
     assert.equal(verifyTestResponse(recovered).status, 0);
   }
+});
+
+test('restored outer serialization owns the exact source and returns isolated copies', () => {
+  const expected = withLog.serializeBytes();
+  const input = Buffer.from(expected);
+  const recovered = restoreSyntheticOuterEvidence(input);
+  input[0] ^= 1;
+  const first = recovered.serializeBytes();
+  const second = recovered.serializeBytes();
+  assert.deepEqual(first, expected);
+  assert.deepEqual(second, expected);
+  for (const copy of [first, second]) {
+    assert.equal(copy.byteOffset, 0);
+    assert.equal(copy.buffer.byteLength, copy.length);
+  }
+  assert.notStrictEqual(first.buffer, second.buffer);
+  first[0] ^= 1;
+  assert.deepEqual(recovered.serializeBytes(), expected);
+});
+
+test('adding a response to restored outer evidence creates a new serialization', () => {
+  const input = Buffer.from(JSON.stringify(JSON.parse(base.serializeBytes()
+    .toString('utf8')), null, 2), 'utf8');
+  const recovered = restoreSyntheticOuterEvidence(input);
+  assert.deepEqual(recovered.serializeBytes(), input);
+  const completed = recovered.withTimestampResponse(response);
+  assert.deepEqual(completed.serializeBytes(), withResponse.serializeBytes());
+  assert.notDeepEqual(completed.serializeBytes(), input);
+  assert.deepEqual(recovered.serializeBytes(), input);
 });
 
 test('changed signature byte or valid JWS reserialization cannot inherit the first imprint', () => {

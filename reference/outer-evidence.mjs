@@ -98,11 +98,14 @@ function assertUniqueOuterFields(raw) {
   if (index !== raw.length) throw new TypeError('Trailing outer record content');
 }
 
-function record(compactJws, request, response = null, logArtifact = null) {
+function record(compactJws, request, response = null, logArtifact = null,
+  serializedSource = null) {
   const frozen = copyBytes(compactJws, 'compact JWS');
   const req = copyBytes(request, 'timestamp request');
   const res = response === null ? null : copyBytes(response, 'timestamp response');
   const log = logArtifact === null ? null : copyBytes(logArtifact, 'log artifact');
+  const source = serializedSource === null ? null :
+    copyBytes(serializedSource, 'outer record');
   return Object.freeze({
     compactJwsBytes: () => copyBytes(frozen, 'compact JWS'),
     timestampRequestDerBytes: () => copyBytes(req, 'timestamp request'),
@@ -124,6 +127,7 @@ function record(compactJws, request, response = null, logArtifact = null) {
       return record(frozen, req, res, copyBytes(logBytes, 'log artifact'));
     },
     serializeBytes() {
+      if (source !== null) return copyBytes(source, 'outer record');
       return copyBytes(Buffer.from(JSON.stringify({
         format,
         compactJwsBase64: frozen.toString('base64'),
@@ -160,5 +164,5 @@ export function restoreSyntheticOuterEvidence(serializedBytes) {
     'log artifact', true);
   if (log !== null && response === null)
     throw new TypeError('Log artifact requires retained timestamp response');
-  return record(frozen, request, response, log);
+  return record(frozen, request, response, log, source);
 }
