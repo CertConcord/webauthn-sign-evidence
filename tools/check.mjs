@@ -10,6 +10,8 @@ assert.equal(draft.stable, false);
 assert.equal(draft.w3cExtensionAdopted, false);
 assert.equal(draft.authenticatorImplementationDemonstrated, false);
 assert.equal(json('package.json').private, true);
+assert.equal(json('package.json').version,
+  `0.1.0-draft.${Number(draft.edition.replace(/^draft-/, ''))}`);
 
 const cases = json('cases.json').cases;
 assert.equal(new Set(cases.map(item => item.id)).size, cases.length);
@@ -82,6 +84,16 @@ for (const hex of [...keyBoundary.smallOrderPoints, ...keyBoundary.nonCanonicalE
   .concat(keyBoundary.anyInputSignature.identityEncodingsHex))
   assert.match(hex, /^[a-f0-9]{64}$/);
 assert.match(keyBoundary.anyInputSignature.signatureHex, /^[a-f0-9]{128}$/);
+const spkiBoundary = json('vectors/optional-jws-spki-boundary.json');
+const jws = json('vectors/optional-jws.json');
+assert.equal(spkiBoundary.canonicalSpkiDerHex, jws.publicKeySpkiDerHex);
+assert.equal(spkiBoundary.canonicalCompactSha256, jws.compactSha256);
+assert.equal(spkiBoundary.rejected.length, 7);
+assert.equal(new Set(spkiBoundary.rejected.map(item => item.id)).size, 7);
+for (const item of spkiBoundary.rejected) {
+  assert.match(item.spkiDerHex, /^(?:[a-f0-9]{2})+$/);
+  assert.notEqual(item.spkiDerHex, spkiBoundary.canonicalSpkiDerHex);
+}
 
 function walk(directory = '') {
   for (const entry of readdirSync(join(root, directory), {withFileTypes: true})) {

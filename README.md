@@ -6,6 +6,8 @@ Evidence research for applications that use the proposed WebAuthn `sign` extensi
 
 The synthetic JWS accepts genuine byte arrays and subviews at its construction boundary. It retains and returns separate, exact-sized byte stores so a caller cannot change the frozen signing input, completed JWS or imprint through a returned buffer.
 
+The [Ed25519 SPKI byte vector](vectors/optional-jws-spki-boundary.json) fixes the synthetic verifier's complete 44-byte DER key encoding. The verifier rejects trailing data and alternate encodings before checking a signature. The accepted key produces the original compact JWS and timestamp imprint.
+
 The synthetic response tests also isolate the TSA certificate identifier from the CMS signature by substituting a same-key test certificate. A fixed test verification epoch keeps the certificate replay reproducible.
 
 An [additional signed-response vector](vectors/optional-jws-valid-imprint-mismatch.json) uses a separately issued test token for the valid reserialized compact JWS. The two requests differ only in their 32-byte message imprint. Its CMS signature and alternate request verify under the test root, while the same response rejects the original request and JWS for the changed imprint. Its fixed certificate replay epoch follows the token's recorded `genTime`.
