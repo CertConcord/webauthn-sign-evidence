@@ -14,9 +14,12 @@ export function inspectSyntheticOperation(record, requiredPolicy, verifierFacts 
   const operation = record.signingOperation;
   if (generation.signingAlgorithm !== 'Ed25519')
     throw new TypeError('Only the synthetic Ed25519 fixture is selected');
-  const coseKey = hex(generation.cosePublicKeyHex);
-  if (coseKey.length !== cosePrefix.length + 32 ||
-      !coseKey.subarray(0, cosePrefix.length).equals(cosePrefix))
+  const coseKeyHex = generation.cosePublicKeyHex;
+  if (typeof coseKeyHex !== 'string' ||
+      coseKeyHex.length !== 2 * (cosePrefix.length + 32))
+    throw new TypeError('Unexpected synthetic COSE_Key shape');
+  const coseKey = hex(coseKeyHex);
+  if (!coseKey.subarray(0, cosePrefix.length).equals(cosePrefix))
     throw new TypeError('Unexpected synthetic COSE_Key shape');
   const key = ed25519PublicKey(coseKey.subarray(cosePrefix.length),
     'synthetic COSE_Key public key');

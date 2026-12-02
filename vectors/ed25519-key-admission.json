@@ -1,0 +1,19 @@
+{
+  "scope": "Fixed raw Ed25519 key and synthetic COSE_Key admission before copying or hex decoding",
+  "rawKey": {
+    "shortHex": "ea4a6c63e29c520abef5507b132ec5f9954776aebebe7b92421eea691446d2",
+    "exactHex": "ea4a6c63e29c520abef5507b132ec5f9954776aebebe7b92421eea691446d22c",
+    "longHex": "ea4a6c63e29c520abef5507b132ec5f9954776aebebe7b92421eea691446d22c00"
+  },
+  "syntheticCoseKey": {
+    "shortHex": "a4010103272006215820ea4a6c63e29c520abef5507b132ec5f9954776aebebe7b92421eea691446d2",
+    "exactHex": "a4010103272006215820ea4a6c63e29c520abef5507b132ec5f9954776aebebe7b92421eea691446d22c",
+    "longHex": "a4010103272006215820ea4a6c63e29c520abef5507b132ec5f9954776aebebe7b92421eea691446d22c00",
+    "nonLowercaseHex": "A4010103272006215820ea4a6c63e29c520abef5507b132ec5f9954776aebebe7b92421eea691446d22c"
+  },
+  "oversizedHex": {
+    "octetHex": "ab",
+    "repeatCount": 100000,
+    "sha256": "629d3149040db4d0ee8b0e6d0d0dc375b2dcbd937ab2d547e277fe3a9b05d0d1"
+  }
+}

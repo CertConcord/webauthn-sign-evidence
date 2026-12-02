@@ -84,6 +84,32 @@ for (const hex of [...keyBoundary.smallOrderPoints, ...keyBoundary.nonCanonicalE
   .concat(keyBoundary.anyInputSignature.identityEncodingsHex))
   assert.match(hex, /^[a-f0-9]{64}$/);
 assert.match(keyBoundary.anyInputSignature.signatureHex, /^[a-f0-9]{128}$/);
+const keyAdmission = json('vectors/ed25519-key-admission.json');
+const operation = json('vectors/operation-evidence.json');
+assert.equal(keyAdmission.rawKey.exactHex,
+  operation.keyGeneration.cosePublicKeyHex.slice(-64));
+assert.equal(keyAdmission.syntheticCoseKey.exactHex,
+  operation.keyGeneration.cosePublicKeyHex);
+assert.deepEqual(['shortHex', 'exactHex', 'longHex'].map(field =>
+  keyAdmission.rawKey[field].length), [62, 64, 66]);
+assert.equal(keyAdmission.rawKey.shortHex,
+  keyAdmission.rawKey.exactHex.slice(0, -2));
+assert.equal(keyAdmission.rawKey.longHex,
+  keyAdmission.rawKey.exactHex + '00');
+assert.deepEqual(['shortHex', 'exactHex', 'longHex'].map(field =>
+  keyAdmission.syntheticCoseKey[field].length), [82, 84, 86]);
+assert.equal(keyAdmission.syntheticCoseKey.shortHex,
+  keyAdmission.syntheticCoseKey.exactHex.slice(0, -2));
+assert.equal(keyAdmission.syntheticCoseKey.longHex,
+  keyAdmission.syntheticCoseKey.exactHex + '00');
+assert.match(keyAdmission.syntheticCoseKey.nonLowercaseHex, /^[A-Fa-f0-9]{84}$/);
+assert.equal(keyAdmission.syntheticCoseKey.nonLowercaseHex.toLowerCase(),
+  keyAdmission.syntheticCoseKey.exactHex);
+assert.notEqual(keyAdmission.syntheticCoseKey.nonLowercaseHex,
+  keyAdmission.syntheticCoseKey.exactHex);
+assert.equal(keyAdmission.oversizedHex.octetHex, 'ab');
+assert.equal(keyAdmission.oversizedHex.repeatCount, 100000);
+assert.match(keyAdmission.oversizedHex.sha256, /^[a-f0-9]{64}$/);
 const spkiBoundary = json('vectors/optional-jws-spki-boundary.json');
 const jws = json('vectors/optional-jws.json');
 assert.equal(spkiBoundary.canonicalSpkiDerHex, jws.publicKeySpkiDerHex);

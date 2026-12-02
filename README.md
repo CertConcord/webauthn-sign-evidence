@@ -48,6 +48,8 @@ The [comparison args parameter vector](vectors/source-v6-cose-args-parameter-con
 
 The [Ed25519 public-key boundary vector](vectors/ed25519-public-key-boundary.json) covers the key used by each signature check. OpenSSL imports small-order, non-canonical and off-curve encodings. OpenSSL 3.5.5 also accepts one fixed signature over any input under an identity key, while OpenSSL 3.5.9 rejects small-order keys during verification. The operation evidence, compact JWS and log trust policy reject those keys before verifying a signature on either runtime, while the fixture keys and freshly generated keys pass.
 
+The [raw-key admission vector](vectors/ed25519-key-admission.json) fixes 31-, 32- and 33-byte Ed25519 inputs and adjacent synthetic COSE_Key hex lengths. Native length admission precedes a private key snapshot; the fixed COSE_Key shape is checked before hex decoding. A growing view retains its admitted 32-byte key, and the original direct signature result remains valid.
+
 Run with Node.js 24.15 or later and OpenSSL 3.x on `PATH`:
 
     npm run check
