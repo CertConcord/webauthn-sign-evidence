@@ -62,6 +62,34 @@ function largestPowerBelow(n) {
   return power;
 }
 
+function inclusionNodeCount(index, size) {
+  if (size === 1) return 0;
+  const split = largestPowerBelow(size);
+  return 1 + (index < split ? inclusionNodeCount(index, split) :
+    inclusionNodeCount(index - split, size - split));
+}
+
+function consistencyNodeCount(oldSize, newSize, known) {
+  if (oldSize === newSize) return known ? 0 : 1;
+  const split = largestPowerBelow(newSize);
+  return 1 + (oldSize <= split ? consistencyNodeCount(oldSize, split, known) :
+    consistencyNodeCount(oldSize - split, newSize - split, false));
+}
+
+function pathNodes(pathHex, expected, kind) {
+  if (!Array.isArray(pathHex))
+    throw new TypeError(`${kind[0].toUpperCase()}${kind.slice(1)} path must be an array`);
+  const supplied = pathHex.length;
+  if (!Number.isSafeInteger(supplied) || supplied < 0)
+    throw new TypeError(`Invalid ${kind} path length`);
+  if (supplied < expected) throw new TypeError(`Short ${kind} path`);
+  if (supplied > expected) throw new TypeError(`Long ${kind} path`);
+  const path = [];
+  for (let index = 0; index < expected; index++)
+    path.push(hex32(pathHex[index], `${kind} node ${index}`));
+  return path;
+}
+
 function merkleRoot(hashes) {
   if (hashes.length === 1) return hashes[0];
   const split = largestPowerBelow(hashes.length);
@@ -70,8 +98,7 @@ function merkleRoot(hashes) {
 }
 
 function auditRoot(leaf, index, size, pathHex) {
-  if (!Array.isArray(pathHex)) throw new TypeError('Inclusion path must be an array');
-  const path = pathHex.map((value, i) => hex32(value, `inclusion node ${i}`));
+  const path = pathNodes(pathHex, inclusionNodeCount(index, size), 'inclusion');
   let cursor = 0;
   const visit = (hash, i, n) => {
     if (n === 1) return hash;
@@ -91,8 +118,8 @@ function auditRoot(leaf, index, size, pathHex) {
 }
 
 function consistencyRoots(oldRoot, oldSize, newSize, pathHex) {
-  if (!Array.isArray(pathHex)) throw new TypeError('Consistency path must be an array');
-  const path = pathHex.map((value, i) => hex32(value, `consistency node ${i}`));
+  const path = pathNodes(pathHex,
+    consistencyNodeCount(oldSize, newSize, true), 'consistency');
   let cursor = 0;
   const next = () => {
     if (cursor >= path.length) throw new TypeError('Short consistency path');
