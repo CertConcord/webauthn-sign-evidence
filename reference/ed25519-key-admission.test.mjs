@@ -99,7 +99,7 @@ test('synthetic COSE_Key shape is checked before decoding its hex bytes', () => 
   assert.equal(exact.error, undefined);
   assert.equal(exact.decodes, 1, 'the observer sees the accepted key decode');
   assert.deepEqual(exact.result, {signatureMathValid: true,
-    policySatisfied: true, unmetEvidence: []});
+    policySatisfied: true, unmetEvidence: [], classicalSignatures: [listedSignature]});
   for (const hex of [vector.syntheticCoseKey.shortHex,
                      vector.syntheticCoseKey.longHex,
                      oversizedHex]) {
@@ -111,6 +111,10 @@ test('synthetic COSE_Key shape is checked before decoding its hex bytes', () => 
   assert.match(nonLowercase.error?.message ?? '', /Expected nonempty lowercase octet hex/);
   assert.equal(nonLowercase.decodes, 0);
 });
+
+const listedSignature = {algorithm: 'ed25519', role: 'sign-extension-operation',
+  signatureHash: createHash('sha256').update(bytes(record.signingOperation.signatureHex))
+    .digest('hex')};
 
 function observedSignature(signatureHex, requiredPolicy = policy, tbsHex) {
   const input = structuredClone(record);
@@ -138,7 +142,7 @@ test('only a 64-byte synthetic signature reaches hex decoding and verification',
   assert.equal(exact.error, undefined);
   assert.equal(exact.decodes, 1, 'the observer sees the admitted signature decode');
   assert.deepEqual(exact.result, {signatureMathValid: true,
-    policySatisfied: true, unmetEvidence: []});
+    policySatisfied: true, unmetEvidence: [], classicalSignatures: [listedSignature]});
 
   const sameWidthInvalid = observedSignature(signature.sameWidthInvalidHex);
   assert.equal(sameWidthInvalid.error, undefined);
@@ -149,7 +153,7 @@ test('only a 64-byte synthetic signature reaches hex decoding and verification',
     assert.equal(observed.error, undefined);
     assert.equal(observed.decodes, 0, hex.length);
     assert.deepEqual(observed.result, {signatureMathValid: false,
-      policySatisfied: true, unmetEvidence: []});
+      policySatisfied: true, unmetEvidence: [], classicalSignatures: []});
   }
 });
 
@@ -167,5 +171,6 @@ test('signature preflight preserves syntax, TBS and independent policy checks', 
   const unmet = observedSignature(signature.shortHex, required);
   assert.equal(unmet.error, undefined);
   assert.deepEqual(unmet.result, {signatureMathValid: false,
-    policySatisfied: false, unmetEvidence: ['attestationVerified']});
+    policySatisfied: false, unmetEvidence: ['attestationVerified'],
+    classicalSignatures: []});
 });

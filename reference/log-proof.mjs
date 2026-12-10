@@ -297,7 +297,7 @@ function signedCheckpoint(rawBytes, trust) {
     throw new TypeError('Trusted log key ID must be four lowercase hex bytes');
   const keyId = Buffer.from(trust.keyIdHex, 'hex');
   const key = ed25519PublicKey(publicKey, 'trusted log public key');
-  let matched = false;
+  let signatureHash = null;
   const seenSignatures = new Set();
   for (const line of signatures) {
     const match = /^— ([^\s+]+) ([A-Za-z0-9+/]+={0,2})$/.exec(line);
@@ -313,10 +313,10 @@ function signedCheckpoint(rawBytes, trust) {
     if (signature.length !== 68 || !verify(null, noteTextBytes,
       key, signature.subarray(4)))
       throw new TypeError('Invalid trusted checkpoint signature');
-    matched = true;
+    signatureHash = sha256(signature.subarray(4)).toString('hex');
   }
-  if (!matched) throw new TypeError('No trusted checkpoint signature');
-  return {size, root, noteSha256: sha256(source).toString('hex')};
+  if (signatureHash === null) throw new TypeError('No trusted checkpoint signature');
+  return {size, root, noteSha256: sha256(source).toString('hex'), signatureHash};
 }
 
 function bundleEntries(bundleBytes, count) {
@@ -457,6 +457,12 @@ export function verifySyntheticTiledLogProof(jwsBytes, proof, policy) {
     ...(trust.signatureScheme === 'ml-dsa-87' ? {
       previousCheckpointTimestamp: previous.timestamp,
       checkpointTimestamp: current.timestamp,
-    } : {}),
+    } : {
+      // External-log Ed25519 is verification only; a caller with an
+      // evaluation time applies the classical deadline to these signatures.
+      classicalSignatures: Object.freeze([previous, current].map(checkpoint =>
+        Object.freeze({algorithm: 'ed25519', role: 'log-checkpoint',
+          signatureHash: checkpoint.signatureHash}))),
+    }),
   });
 }

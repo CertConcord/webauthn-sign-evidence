@@ -1,4 +1,4 @@
-import {verify} from 'node:crypto';
+import {createHash, verify} from 'node:crypto';
 import {ed25519PublicKey} from './ed25519-public-key.mjs';
 
 const cosePrefix = Buffer.from('a4010103272006215820', 'hex');
@@ -28,8 +28,9 @@ export function inspectSyntheticOperation(record, requiredPolicy, verifierFacts 
   if (typeof signatureHex !== 'string' ||
       !/^(?:[a-f0-9]{2})+$/.test(signatureHex))
     throw new TypeError('Expected nonempty lowercase octet hex');
-  const signatureMathValid = signatureHex.length === 128 &&
-    verify(null, tbs, key, hex(signatureHex));
+  // Only a 64-byte signature is decoded, once, for verification and listing.
+  const signature = signatureHex.length === 128 ? hex(signatureHex) : null;
+  const signatureMathValid = signature !== null && verify(null, tbs, key, signature);
   // The recorded request is evidence, not the verifier's policy authority.
   if (requiredPolicy === null || typeof requiredPolicy !== 'object' ||
       Array.isArray(requiredPolicy))
@@ -49,6 +50,13 @@ export function inspectSyntheticOperation(record, requiredPolicy, verifierFacts 
     if (needed && verifierFacts[fact] !== true)
       unmetEvidence.push(fact);
   }
+  // The sign-extension signature comes from an external authenticator: it is
+  // verified only, and a caller with an evaluation time applies the classical
+  // deadline to the listed signature.
+  const classicalSignatures = Object.freeze(signatureMathValid ? [Object.freeze({
+    algorithm: 'ed25519', role: 'sign-extension-operation',
+    signatureHash: createHash('sha256').update(signature).digest('hex'),
+  })] : []);
   return {signatureMathValid, policySatisfied: unmetEvidence.length === 0,
-    unmetEvidence};
+    unmetEvidence, classicalSignatures};
 }
