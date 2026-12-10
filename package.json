@@ -1,6 +1,6 @@
 {
   "name": "@certconcord/webauthn-sign-evidence",
-  "version": "0.1.0-draft.12",
+  "version": "0.1.0-draft.13",
   "private": true,
   "type": "module",
   "license": "Apache-2.0",

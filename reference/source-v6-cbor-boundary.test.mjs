@@ -2,7 +2,6 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createHash, createPublicKey, verify} from 'node:crypto';
 import {readFileSync} from 'node:fs';
-import {prepareSyntheticCompactJws} from './optional-jws.mjs';
 import {decodeSyntheticSignRequest, decodeSyntheticSignResponse} from
   './source-v6-cbor-boundary.mjs';
 
@@ -12,6 +11,10 @@ const jws = JSON.parse(readFileSync(
   new URL('../vectors/optional-jws.json', import.meta.url), 'utf8'));
 const hex = value => Buffer.from(value, 'hex');
 const sha256 = value => createHash('sha256').update(value).digest('hex');
+const signingInputOf = (header, payload) => Buffer.from(
+  `${header.toString('base64url')}.${payload.toString('base64url')}`, 'ascii');
+const compactOf = (input, signature) => Buffer.from(
+  `${input.toString('ascii')}.${signature.toString('base64url')}`, 'ascii');
 const publicKey = createPublicKey({
   key: hex(jws.publicKeySpkiDerHex), format: 'der', type: 'spki',
 });
@@ -36,14 +39,12 @@ test('synthetic CBOR request and response bridge exact signing input to complete
   assert.equal(sha256(tbs), vector.syntheticJwsBridge.tbsContentSha256);
   assert.equal(signature.toString('hex'), jws.signatureHex);
   assert.equal(verify(null, tbs, publicKey, signature), true);
-  const prepared = prepareSyntheticCompactJws(
-    hex(jws.protectedHeaderUtf8Hex), hex(jws.payloadHex));
-  assert.deepEqual(prepared.toBeSignedBytes(), tbs);
-  const completed = prepared.complete(signature, hex(jws.publicKeySpkiDerHex));
-  assert.equal(completed.serializedBytes().toString('ascii'), jws.compactAscii);
-  assert.equal(completed.sha256Imprint(),
+  assert.deepEqual(signingInputOf(hex(jws.protectedHeaderUtf8Hex), hex(jws.payloadHex)), tbs);
+  const completed = compactOf(tbs, signature);
+  assert.equal(completed.toString('ascii'), jws.compactAscii);
+  assert.equal(sha256(completed),
     vector.syntheticJwsBridge.completeCompactJwsSha256);
-  assert.notEqual(sha256(tbs), completed.sha256Imprint());
+  assert.notEqual(sha256(tbs), sha256(completed));
 });
 
 test('CBOR header, full map, digest and a changed content byte are not signed inputs', () => {
@@ -66,19 +67,18 @@ test('CBOR header, full map, digest and a changed content byte are not signed in
     publicKey, signature), true);
 });
 
-test('changed output signature fails JWS completion; restoring exact bytes recovers it', () => {
+test('changed output signature fails over the fixed signing input; restoring exact bytes recovers it', () => {
   const encoded = hex(vector.syntheticJwsBridge.responseMapHex);
   const original = Buffer.from(encoded);
-  const prepared = prepareSyntheticCompactJws(
-    hex(jws.protectedHeaderUtf8Hex), hex(jws.payloadHex));
+  const tbs = Buffer.from(jws.signingInputAscii, 'ascii');
   encoded[encoded.length - 1] ^= 1;
   const altered = decodeSyntheticSignResponse(encoded).signatureBytes();
-  assert.throws(() => prepared.complete(altered, hex(jws.publicKeySpkiDerHex)),
-    /does not verify/);
+  assert.equal(verify(null, tbs, publicKey, altered), false);
   encoded[encoded.length - 1] ^= 1;
   assert.deepEqual(encoded, original);
-  assert.equal(prepared.complete(decodeSyntheticSignResponse(encoded).signatureBytes(),
-    hex(jws.publicKeySpkiDerHex)).sha256Imprint(), jws.compactSha256);
+  const restored = decodeSyntheticSignResponse(encoded).signatureBytes();
+  assert.equal(verify(null, tbs, publicKey, restored), true);
+  assert.equal(sha256(compactOf(tbs, restored)), jws.compactSha256);
 });
 
 test('narrow CBOR boundary rejects alternate framing and returned-byte mutation', () => {

@@ -1,11 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {createHash} from 'node:crypto';
+import {createHash, createPublicKey, verify} from 'node:crypto';
 import {mkdtempSync, readFileSync, rmSync, writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {spawnSync} from 'node:child_process';
-import {prepareSyntheticCompactJws} from './optional-jws.mjs';
 
 const source = JSON.parse(readFileSync(new URL('../vectors/optional-jws.json', import.meta.url)));
 const vector = JSON.parse(readFileSync(new URL('../vectors/optional-jws-response.json', import.meta.url)));
@@ -206,11 +205,16 @@ test('a validly signed token for another complete JWS cannot claim the original 
   assert.equal(validMismatch.privateKeyPublished, false);
   assert.equal(validMismatch.trustedTimeEstablished, false);
   assert.equal(validMismatch.responseTimelinessEstablished, false);
-  const completed = prepareSyntheticCompactJws(
-    fromHex(source.reserializedHeaderUtf8Hex), fromHex(source.payloadHex))
-    .complete(fromHex(source.reserializedSignatureHex),
-      fromHex(source.publicKeySpkiDerHex));
-  assert.deepEqual(completed.serializedBytes(), alternate);
+  const reserializedInput = Buffer.from(
+    `${fromHex(source.reserializedHeaderUtf8Hex).toString('base64url')}.` +
+    fromHex(source.payloadHex).toString('base64url'), 'ascii');
+  assert.equal(reserializedInput.toString('ascii'), source.reserializedSigningInputAscii);
+  const reserializedSignature = fromHex(source.reserializedSignatureHex);
+  assert.equal(verify(null, reserializedInput, createPublicKey({
+    key: fromHex(source.publicKeySpkiDerHex), format: 'der', type: 'spki'}),
+  reserializedSignature), true);
+  assert.deepEqual(Buffer.from(`${source.reserializedSigningInputAscii}.` +
+    reserializedSignature.toString('base64url'), 'ascii'), alternate);
 
   for (const input of [{request: alternateRequest}, {artifact: alternate}]) {
     const positive = verifyResponse({response: alternateResponse, ...input,
