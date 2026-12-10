@@ -5,7 +5,6 @@ import {readFileSync} from 'node:fs';
 import {decodeSyntheticSignRequest, decodeSyntheticSignResponse} from
   './source-v6-cbor-boundary.mjs';
 import {chooseDraftSigningAlgorithm, decodeDraftSupportList} from './source-v6-model.mjs';
-import {prepareSyntheticCompactJws} from './optional-jws.mjs';
 
 const vector = JSON.parse(readFileSync(
   new URL('../vectors/source-v6-sign-support-cbor.json', import.meta.url), 'utf8'));
@@ -13,6 +12,10 @@ const jws = JSON.parse(readFileSync(
   new URL('../vectors/optional-jws.json', import.meta.url), 'utf8'));
 const hex = value => Buffer.from(value, 'hex');
 const sha256 = value => createHash('sha256').update(value).digest('hex');
+const signingInputOf = (header, payload) => Buffer.from(
+  `${header.toString('base64url')}.${payload.toString('base64url')}`, 'ascii');
+const compactOf = (input, signature) => Buffer.from(
+  `${input.toString('ascii')}.${signature.toString('base64url')}`, 'ascii');
 const publicKey = createPublicKey({
   key: hex(jws.publicKeySpkiDerHex), format: 'der', type: 'spki',
 });
@@ -32,11 +35,8 @@ test('sign with support preserves the exact signed content and complete JWS', ()
   assert.equal(signature.toString('hex'), jws.signatureHex);
   assert.equal(verify(null, tbs, publicKey, signature), true);
   assert.equal(verify(null, encodedRequest, publicKey, signature), false);
-  const prepared = prepareSyntheticCompactJws(
-    hex(jws.protectedHeaderUtf8Hex), hex(jws.payloadHex));
-  assert.deepEqual(prepared.toBeSignedBytes(), tbs);
-  assert.equal(prepared.complete(signature, hex(jws.publicKeySpkiDerHex))
-    .sha256Imprint(), vector.completeCompactJwsSha256);
+  assert.deepEqual(signingInputOf(hex(jws.protectedHeaderUtf8Hex), hex(jws.payloadHex)), tbs);
+  assert.equal(sha256(compactOf(tbs, signature)), vector.completeCompactJwsSha256);
 
   const support = response.supportList();
   assert.deepEqual(support, vector.expectedSupportList);

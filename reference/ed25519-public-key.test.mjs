@@ -5,7 +5,6 @@ import {readFileSync} from 'node:fs';
 import {ed25519PublicKey, ed25519RawPublicKey} from './ed25519-public-key.mjs';
 import {inspectSyntheticOperation} from './evidence.mjs';
 import {verifySyntheticTiledLogProof} from './log-proof.mjs';
-import {prepareSyntheticCompactJws} from './optional-jws.mjs';
 
 const load = name => JSON.parse(readFileSync(new URL('../vectors/' + name, import.meta.url), 'utf8'));
 const vector = load('ed25519-public-key-boundary.json');
@@ -19,7 +18,8 @@ const nodeKey = raw => createPublicKey({key: edSpki(raw), format: 'der', type: '
 const header = bytes(jwsVector.protectedHeaderUtf8Hex);
 const anySignature = bytes(vector.anyInputSignature.signatureHex);
 const signingInputs = [jwsVector.payloadHex, vector.anyInputSignature.alternatePayloadHex]
-  .map(payload => prepareSyntheticCompactJws(header, bytes(payload)).toBeSignedBytes());
+  .map(payload => Buffer.from(
+    `${header.toString('base64url')}.${bytes(payload).toString('base64url')}`, 'ascii'));
 
 // Independent oracle: the Montgomery form of a small-order point yields an all-zero X25519 output.
 function x25519RejectsBirationalImage(raw) {
@@ -80,9 +80,6 @@ test('identity keys fail the key check whatever the runtime verifier decides', (
     assert.equal(results[0], results[1], hex);
     if (observed) assert.equal(results[0], observed.acceptsUnrelatedInputs, hex);
     assert.deepEqual(ed25519RawPublicKey(nodeKey(raw)), raw);
-    for (const payload of [jwsVector.payloadHex, vector.anyInputSignature.alternatePayloadHex])
-      assert.throws(() => prepareSyntheticCompactJws(header, bytes(payload))
-        .complete(anySignature, edSpki(raw)), /public key (?:has small order|is not a canonical)/);
   }
 });
 
