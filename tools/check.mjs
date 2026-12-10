@@ -122,6 +122,21 @@ assert.match(keyAdmission.syntheticSignature.sameWidthInvalidHex, /^[a-f0-9]{128
 assert.notEqual(keyAdmission.syntheticSignature.sameWidthInvalidHex,
   keyAdmission.syntheticSignature.exactHex);
 
+const mlDsaLog = json('vectors/log-ml-dsa-87-checkpoint.json');
+assert.equal(mlDsaLog.privateKeysPublic, true);
+assert.equal(mlDsaLog.keyName, mlDsaLog.origin);
+assert.equal(mlDsaLog.signatureTypeHex,
+  'ff' + Buffer.from('certconcord/tlog-ml-dsa-87/v1', 'ascii').toString('hex'));
+assert.match(mlDsaLog.publicKeyRawHex, /^[a-f0-9]{5184}$/);
+assert.match(mlDsaLog.keyIdHex, /^[a-f0-9]{8}$/);
+assert(Number.isSafeInteger(mlDsaLog.at) && mlDsaLog.at > 0);
+assert.equal(mlDsaLog.maxFutureSkewDefault, 30);
+assert.equal(mlDsaLog.tlogKeyIdCrossCheck.keyIdHex, 'b17d2cf0');
+for (const field of ['previousCheckpointBase64', 'currentCheckpointBase64',
+  'edgeFutureCheckpointBase64', 'futureCheckpointBase64', 'zeroTimestampCheckpointBase64',
+  'ed25519OnlyCheckpointBase64'])
+  assert.match(mlDsaLog[field], /^[A-Za-z0-9+/]+={0,2}$/, field);
+
 function walk(directory = '') {
   for (const entry of readdirSync(join(root, directory), {withFileTypes: true})) {
     if (entry.name === 'node_modules' || entry.name === '.runtime' || entry.name === '.git') continue;

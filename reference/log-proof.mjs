@@ -1,4 +1,4 @@
-import {createHash, verify} from 'node:crypto';
+import {createHash, createPublicKey, verify} from 'node:crypto';
 import {types} from 'node:util';
 import {ed25519PublicKey} from './ed25519-public-key.mjs';
 
@@ -168,6 +168,94 @@ function consistencyRoots(oldRoot, oldSize, newSize, pathHex) {
   return roots;
 }
 
+// ML-DSA-87 checkpoints of a self-operated log (C2SP tlog-checkpoint and
+// tlog-cosignature at a29318317776ae8a0e65ff45cfe450fd935a1aca). The log signs a
+// CosignedSubtree as its own cosigner, so the key name is the log origin. Until
+// C2SP assigns a one-byte type, the signed-note type is 0xff followed by a fixed
+// identifier, shared with the tlog-cosignature-ml-dsa component.
+export const MLDSA87_PRIVATE_SIGNATURE_TYPE_HEX = Buffer.concat([
+  Buffer.from([0xff]), Buffer.from('certconcord/tlog-ml-dsa-87/v1', 'ascii'),
+]).toString('hex');
+const mlDsa87SpkiPrefix = Buffer.from('30820a32300b060960864801650304031303820a2100', 'hex');
+const mlDsa87PublicKeyBytes = 2592;
+const mlDsa87SignatureBytes = 4627;
+const cosignedSubtreeLabel = Buffer.from('subtree/v1\n\0', 'ascii');
+
+export function mlDsa87SignedNoteKeyId(name, rawPublicKey) {
+  return createHash('sha256').update(Buffer.concat([
+    Buffer.from(name, 'utf8'), Buffer.from([0x0a]),
+    Buffer.from(MLDSA87_PRIVATE_SIGNATURE_TYPE_HEX, 'hex'), Buffer.from(rawPublicKey),
+  ])).digest().subarray(0, 4);
+}
+
+function uint64(value) {
+  const encoded = Buffer.alloc(8);
+  encoded.writeBigUInt64BE(BigInt(value));
+  return encoded;
+}
+
+function shortOpaque(value, name) {
+  const encoded = Buffer.from(value, 'utf8');
+  if (encoded.length < 1 || encoded.length > 255)
+    throw new TypeError(name + ' must be 1 to 255 bytes');
+  return Buffer.concat([Buffer.from([encoded.length]), encoded]);
+}
+
+function cosignedSubtree(origin, timestamp, size, root) {
+  return Buffer.concat([cosignedSubtreeLabel, shortOpaque(origin, 'cosigner name'),
+    uint64(timestamp), shortOpaque(origin, 'log origin'), uint64(0), uint64(size), root]);
+}
+
+function mlDsa87Checkpoint(source, lines, signatures, origin, size, root, trust) {
+  if (trust.keyName !== origin)
+    throw new TypeError('ML-DSA-87 log key name must equal the log origin');
+  if (typeof trust.publicKeyRawHex !== 'string' ||
+      !/^[0-9a-f]+$/.test(trust.publicKeyRawHex) ||
+      trust.publicKeyRawHex.length !== 2 * mlDsa87PublicKeyBytes)
+    throw new TypeError('Trusted ML-DSA-87 log key must be 2592 raw bytes in lowercase hex');
+  const raw = Buffer.from(trust.publicKeyRawHex, 'hex');
+  const key = createPublicKey({key: Buffer.concat([mlDsa87SpkiPrefix, raw]),
+    format: 'der', type: 'spki'});
+  if (key.asymmetricKeyType !== 'ml-dsa-87')
+    throw new TypeError('Trusted log key is not ML-DSA-87');
+  if (typeof trust.keyIdHex !== 'string' || !/^[0-9a-f]{8}$/.test(trust.keyIdHex))
+    throw new TypeError('Trusted log key ID must be four lowercase hex bytes');
+  const keyId = Buffer.from(trust.keyIdHex, 'hex');
+  if (!keyId.equals(mlDsa87SignedNoteKeyId(origin, raw)))
+    throw new TypeError('ML-DSA-87 log key ID is not derived from name, type and key');
+  // The signature covers only the first three lines. An extension line would
+  // look authenticated without being signed, so it voids this signature.
+  const unsignedExtension = lines.length !== 3;
+  let timestamp = null;
+  const seenSignatures = new Set();
+  for (const line of signatures) {
+    const match = /^— ([^\s+]+) ([A-Za-z0-9+/]+={0,2})$/.exec(line);
+    if (!match) throw new TypeError('Malformed signed-note signature line');
+    const signature = canonicalBase64(match[2], 'note signature');
+    if (signature.length < 4) throw new TypeError('Short note signature');
+    const identity = JSON.stringify([match[1], signature.subarray(0, 4).toString('hex')]);
+    if (seenSignatures.has(identity))
+      throw new TypeError('Duplicate checkpoint signature identity');
+    seenSignatures.add(identity);
+    if (match[1] !== trust.keyName || !signature.subarray(0, 4).equals(keyId))
+      continue;
+    if (unsignedExtension) continue;
+    if (signature.length !== 4 + 8 + mlDsa87SignatureBytes)
+      throw new TypeError('Invalid trusted checkpoint signature');
+    const signedAt = signature.readBigUInt64BE(4);
+    if (signedAt === 0n) throw new TypeError('ML-DSA-87 checkpoint timestamp is zero');
+    if (signedAt > BigInt(trust.at) + BigInt(trust.maxFutureSkew))
+      throw new TypeError('ML-DSA-87 checkpoint timestamp is in the future');
+    if (!verify(null, cosignedSubtree(origin, signedAt, size, root), key,
+      signature.subarray(12)))
+      throw new TypeError('Invalid trusted checkpoint signature');
+    timestamp = signedAt;
+  }
+  if (timestamp === null) throw new TypeError('No trusted checkpoint signature');
+  return {size, root, noteSha256: sha256(source).toString('hex'),
+    timestamp: timestamp.toString()};
+}
+
 function signedCheckpoint(rawBytes, trust) {
   const source = bytes(rawBytes, 'checkpoint', {minimum: 1,
     maximum: localInputBound,
@@ -201,6 +289,8 @@ function signedCheckpoint(rawBytes, trust) {
     throw new TypeError('Checkpoint exceeds the one-partial-tile scope');
   const root = canonicalBase64(rootText, 'checkpoint root');
   if (root.length !== 32) throw new TypeError('Checkpoint root must be 32 bytes');
+  if (trust.signatureScheme === 'ml-dsa-87')
+    return mlDsa87Checkpoint(source, lines, signatures, origin, size, root, trust);
   const publicKey = hex32(trust.publicKeyRawHex, 'trusted log public key');
   // Signed Note recommends deriving IDs; it does not require that derivation.
   if (typeof trust.keyIdHex !== 'string' || !/^[0-9a-f]{8}$/.test(trust.keyIdHex))
@@ -312,6 +402,19 @@ export function verifySyntheticTiledLogProof(jwsBytes, proof, policy) {
   };
   if (typeof trust.origin !== 'string' || typeof trust.keyName !== 'string')
     throw new TypeError('Proof and independent log policy are required');
+  // Ed25519 is the external-log default; ML-DSA-87 is the self-operated log.
+  const scheme = policy.signatureScheme;
+  if (scheme !== undefined && scheme !== 'ed25519-external' && scheme !== 'ml-dsa-87')
+    throw new TypeError('Unsupported log signature scheme');
+  if (scheme === 'ml-dsa-87') {
+    const at = policy.at;
+    const maxFutureSkew = policy.maxFutureSkew === undefined ? 30 : policy.maxFutureSkew;
+    if (!Number.isSafeInteger(at) || at < 0)
+      throw new TypeError('ML-DSA-87 log policy requires a nonnegative integer time');
+    if (!Number.isSafeInteger(maxFutureSkew) || maxFutureSkew < 0)
+      throw new TypeError('ML-DSA-87 future skew must be a nonnegative integer');
+    Object.assign(trust, {signatureScheme: scheme, at, maxFutureSkew});
+  }
   const expectedEntry = syntheticJwsLogEntry(jwsBytes);
   const index = proof.entryIndex;
   const current = signedCheckpoint(proof.checkpointNoteBytes, trust);
@@ -351,5 +454,9 @@ export function verifySyntheticTiledLogProof(jwsBytes, proof, policy) {
     index,
     previousCheckpointSha256: previous.noteSha256,
     checkpointSha256: current.noteSha256,
+    ...(trust.signatureScheme === 'ml-dsa-87' ? {
+      previousCheckpointTimestamp: previous.timestamp,
+      checkpointTimestamp: current.timestamp,
+    } : {}),
   });
 }
