@@ -210,10 +210,29 @@ export function extractSyntheticSignRequestFraming(sourceBytes) {
   });
 }
 
+// The v6 tag and W3C PR #2078 name the extension previewSign5. YubicoLabs v7
+// (previewSign7) encodes support as [available, unavailable] lists, which are
+// the same CBOR as a valid v6 [parents, children] list with the opposite
+// meaning. Only the negotiated identifier tells them apart, so support is
+// decoded for the pinned v6 identifier alone.
+export const V6_EXTENSION_IDENTIFIER = 'previewSign5';
+
+export class SupportIdentifierError extends TypeError {
+  constructor() {
+    super('Support list decoding requires the pinned v6 extension identifier');
+    this.name = 'SupportIdentifierError';
+    this.code = 'SUPPORT_REQUIRES_V6_IDENTIFIER';
+  }
+}
+
 // The same draft aliases sig=6 in the inner output map. This sample has no
 // attestation object or surrounding authData. Omitted support remains unknown.
-export function decodeSyntheticSignResponse(sourceBytes) {
+// A present support member is decoded only when the caller passes the
+// negotiated identifier and it is the pinned v6 identifier.
+export function decodeSyntheticSignResponse(sourceBytes, extensionIdentifier) {
   const {fields: [signature], supportField} = decodeMap(sourceBytes, [6]);
+  if (supportField !== null && extensionIdentifier !== V6_EXTENSION_IDENTIFIER)
+    throw new SupportIdentifierError();
   const support = supportField === null ? null : decodeSupportField(supportField);
   return Object.freeze({
     signatureBytes: () => ownedBytes(signature.content, 'signature content'),
