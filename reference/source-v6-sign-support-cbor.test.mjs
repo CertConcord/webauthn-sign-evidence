@@ -11,6 +11,7 @@ const vector = JSON.parse(readFileSync(
 const jws = JSON.parse(readFileSync(
   new URL('../vectors/optional-jws.json', import.meta.url), 'utf8'));
 const hex = value => Buffer.from(value, 'hex');
+const decodeV6Response = bytes => decodeSyntheticSignResponse(bytes, 'previewSign5');
 const sha256 = value => createHash('sha256').update(value).digest('hex');
 const signingInputOf = (header, payload) => Buffer.from(
   `${header.toString('base64url')}.${payload.toString('base64url')}`, 'ascii');
@@ -26,7 +27,7 @@ test('sign with support preserves the exact signed content and complete JWS', ()
   assert.equal(sha256(encodedRequest), vector.signSupportRequestSha256);
   assert.equal(sha256(encodedResponse), vector.signSupportResponseSha256);
   const request = decodeSyntheticSignRequest(encodedRequest);
-  const response = decodeSyntheticSignResponse(encodedResponse);
+  const response = decodeV6Response(encodedResponse);
   assert.equal(request.supportRequested, true);
   assert.equal(request.keyHandleBytes().toString('hex'), 'a1b2c3d4');
   const tbs = request.toBeSignedBytes();
@@ -45,7 +46,7 @@ test('sign with support preserves the exact signed content and complete JWS', ()
 
 test('omitted support on a signed response means unknown capability', () => {
   const request = decodeSyntheticSignRequest(hex(vector.signSupportRequestMapHex));
-  const omitted = decodeSyntheticSignResponse(hex(vector.omittedSupportResponseMapHex));
+  const omitted = decodeV6Response(hex(vector.omittedSupportResponseMapHex));
   assert.equal(request.supportRequested, true);
   assert.equal(omitted.supportList(), null);
   assert.equal(verify(null, request.toBeSignedBytes(), publicKey,
@@ -59,7 +60,7 @@ test('omitted support on a signed response means unknown capability', () => {
 test('sparse support CBOR retains index positions and a larger child algorithm', () => {
   const encoded = hex(vector.sparseSupportResponseMapHex);
   assert.equal(sha256(encoded), vector.sparseSupportResponseSha256);
-  const response = decodeSyntheticSignResponse(encoded);
+  const response = decodeV6Response(encoded);
   assert.equal(response.signatureBytes().toString('hex'), jws.signatureHex);
   const support = response.supportList();
   assert.deepEqual(support, vector.expectedSparseSupportList);
@@ -70,7 +71,7 @@ test('sparse support CBOR retains index positions and a larger child algorithm',
   const overlong = Buffer.concat([
     encoded.subarray(0, largeNegative), hex('3a0000012b'),
     encoded.subarray(largeNegative + 3)]);
-  assert.throws(() => decodeSyntheticSignResponse(overlong), /Noncanonical/);
+  assert.throws(() => decodeV6Response(overlong), /Noncanonical/);
 });
 
 test('both COSE algorithm axes accept signed 32-bit endpoints and reject neighbors', () => {
@@ -83,10 +84,10 @@ test('both COSE algorithm axes accept signed 32-bit endpoints and reject neighbo
     const support = [[parent], [child]];
     if (!item.accepted) {
       assert.throws(() => decodeDraftSupportList(support), /signed 32-bit/, item.id);
-      assert.throws(() => decodeSyntheticSignResponse(encoded), /signed 32-bit/, item.id);
+      assert.throws(() => decodeV6Response(encoded), /signed 32-bit/, item.id);
       continue;
     }
-    assert.deepEqual(decodeSyntheticSignResponse(encoded).supportList(), support, item.id);
+    assert.deepEqual(decodeV6Response(encoded).supportList(), support, item.id);
     assert.deepEqual(decodeDraftSupportList(support).pairs, [[parent, child]], item.id);
   }
   const support = decodeDraftSupportList([[-2147483648], [2147483647]]);
@@ -104,26 +105,26 @@ test('false support and empty or malformed support arrays are rejected', () => {
   assert.equal(sha256(falseRequest), vector.falseSupportRequestSha256);
   assert.equal(sha256(emptyResponse), vector.emptySupportResponseSha256);
   assert.throws(() => decodeSyntheticSignRequest(falseRequest), /must be true/);
-  assert.throws(() => decodeSyntheticSignResponse(emptyResponse), /nonempty/);
+  assert.throws(() => decodeV6Response(emptyResponse), /nonempty/);
   const response = hex(vector.signSupportResponseMapHex);
   const noncanonicalLength = Buffer.concat([
     response.subarray(0, response.length - 8), hex('089802822627822627')]);
-  assert.throws(() => decodeSyntheticSignResponse(noncanonicalLength), /Noncanonical/);
+  assert.throws(() => decodeV6Response(noncanonicalLength), /Noncanonical/);
   const trailing = Buffer.concat([response, hex('00')]);
-  assert.throws(() => decodeSyntheticSignResponse(trailing), /one complete/);
+  assert.throws(() => decodeV6Response(trailing), /one complete/);
   const wrongKey = Buffer.from(response);
   wrongKey[wrongKey.length - 8] = 7;
-  assert.throws(() => decodeSyntheticSignResponse(wrongKey), /support map key/);
+  assert.throws(() => decodeV6Response(wrongKey), /support map key/);
   const duplicateKey = Buffer.from(response);
   duplicateKey[duplicateKey.length - 8] = 6;
-  assert.throws(() => decodeSyntheticSignResponse(duplicateKey), /support map key/);
+  assert.throws(() => decodeV6Response(duplicateKey), /support map key/);
 });
 
 test('support and signature reads remain independent of source and one another', () => {
   const requestBytes = hex(vector.signSupportRequestMapHex);
   const responseBytes = hex(vector.signSupportResponseMapHex);
   const request = decodeSyntheticSignRequest(requestBytes);
-  const response = decodeSyntheticSignResponse(responseBytes);
+  const response = decodeV6Response(responseBytes);
   const firstSignature = response.signatureBytes();
   const secondSignature = response.signatureBytes();
   assert.notStrictEqual(firstSignature.buffer, secondSignature.buffer);
