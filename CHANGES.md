@@ -2,6 +2,12 @@
 
 What changed for consumers of this component, by public snapshot, newest first.
 
+## Draft 01, second snapshot: external-log checkpoint coverage
+
+- `vectors/log-checkpoint-coverage.json` is new: ML-DSA-87 RFC 3161 tokens over records of the external-log Ed25519 checkpoints, with 12 cases that state which checkpoint signature still counts after the tier A deadline.
+- A caller that preserves an external-log proof must also cover the previous checkpoint and the log key, because the proof artifact holds neither; `draft.md` gives the checks for each signature.
+- `classicalSignatures` is now documented to list the previous checkpoint before the current one; exported functions and their results do not change.
+
 ## Draft 01 snapshot: ML-DSA-87 checkpoint order
 
 - `verifySyntheticTiledLogProof` with `signatureScheme` set to `ml-dsa-87` now rejects a previous checkpoint whose timestamp is later than that of the current checkpoint; such input was accepted before, equal timestamps are still accepted, and Ed25519 results do not change.

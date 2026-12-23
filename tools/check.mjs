@@ -49,6 +49,16 @@ for (const item of Object.values(coverage.tokens)) {
   assert.match(item.tokenDerSha256, /^[a-f0-9]{64}$/);
   assert.match(item.tokenDerBase64, /^[A-Za-z0-9+/]+={0,2}$/);
 }
+const logCoverage = json('vectors/log-checkpoint-coverage.json');
+assert.equal(logCoverage.genTimeIsSynthetic, true);
+assert.equal(new Set(logCoverage.cases.map(item => item.id)).size, 12);
+for (const item of logCoverage.cases)
+  assert(item.tokens.every(name => Object.hasOwn(logCoverage.tokens, name)), item.id);
+for (const item of Object.values(logCoverage.tokens)) {
+  assert(Object.hasOwn(logCoverage.covered, item.covered));
+  assert.match(item.tokenDerSha256, /^[a-f0-9]{64}$/);
+  assert.match(item.tokenDerBase64, /^[A-Za-z0-9+/]+={0,2}$/);
+}
 const argsFraming = json('vectors/source-v6-args-framing.json');
 assert.equal(argsFraming.source.citedCoseIndividual01Sha256,
   relatedIetfDrafts[0].sha256);
