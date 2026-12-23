@@ -72,6 +72,8 @@ The [log checkpoint coverage vector](vectors/log-checkpoint-coverage.json) does 
 
 The [first token renewal vector](vectors/first-token-renewal.json) renews the RSA timestamp token in an outer snapshot with an ML-DSA-87 token before the tier B deadline, by default 2027-03-15T00:00:00Z. The covered record adds the RSA root certificate, which the snapshot does not hold. The renewal comes too late for the Ed25519 signature of the retained JWS, which does not count. A test signer issued every token.
 
+The [timestamp accuracy vector](vectors/timestamp-accuracy.json) fixes how these tokens are compared with a deadline. The latest time is `genTime` plus the accuracy, exact to one microsecond. A token without an accuracy has no latest time, so it does not keep a signature countable unless the relying party has configured an accuracy for that TSA. The configured value does not replace an accuracy that the token states.
+
 The [log signature transition vector](vectors/log-signature-transition.json) shows how a stored proof continues when a log changes from Ed25519 to ML-DSA-87. One checkpoint carries both signatures: the Ed25519 policy verifies up to it and the ML-DSA-87 policy from it. The log must sign it before it signs a larger tree.
 
 The [equal-size checkpoint vector](vectors/log-equal-size-checkpoint.json) checks a stored proof against an accepted checkpoint of the same size. The roots must be equal and the consistency path empty. Acceptance does not show that the log has grown; the result gives both sizes, and both timestamps for ML-DSA-87.

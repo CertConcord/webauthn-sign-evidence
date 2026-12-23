@@ -3,7 +3,7 @@ import {createHash} from 'node:crypto';
 import {readFileSync} from 'node:fs';
 import test from 'node:test';
 import {inspectSyntheticOperation} from './evidence.mjs';
-import {checkFixedToken} from './fixed-timestamp-token.mjs';
+import {checkFixedToken, isBefore, latestTime} from './fixed-timestamp-token.mjs';
 
 const read = name => readFileSync(new URL('../vectors/' + name, import.meta.url));
 const vector = JSON.parse(read('timestamp-coverage.json'));
@@ -33,9 +33,9 @@ function coveredSignature(bytes, {signatureHash}) {
 function counts(token, deadline = vector.classicalDeadline) {
   const [signature] = listed(snapshot);
   if (signature === undefined || token === null) return false;
-  const {upperBound} = checkFixedToken(token, snapshot, anchor);
+  const latest = latestTime(checkFixedToken(token, snapshot, anchor));
   coveredSignature(snapshot, signature);
-  return upperBound < Date.parse(deadline);
+  return isBefore(latest, deadline);
 }
 
 test('coverage vector pins the operation record and states synthetic times', () => {
@@ -46,9 +46,9 @@ test('coverage vector pins the operation record and states synthetic times', () 
   assert.equal(vector.genTimeIsSynthetic, true);
   for (const [name, item] of Object.entries(vector.tokens))
     assert.equal(digest('sha256', tokenBytes(name)), item.tokenDerSha256);
-  const {genTime, upperBound} = checkFixedToken(tokenBytes('beforeDeadline'), snapshot, anchor);
-  assert.equal(genTime, vector.tokens.beforeDeadline.genTime);
-  assert(upperBound > Date.parse(vector.snapshot.firstCommittedAt));
+  const time = checkFixedToken(tokenBytes('beforeDeadline'), snapshot, anchor);
+  assert.equal(time.genTime, vector.tokens.beforeDeadline.genTime);
+  assert(!isBefore(latestTime(time), vector.snapshot.firstCommittedAt));
 });
 
 test('ML-DSA-87 token before the deadline keeps the listed Ed25519 signature countable', () => {

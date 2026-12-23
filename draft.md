@@ -133,13 +133,25 @@ A caller takes four steps:
 1. Verify the assertion from the snapshot bytes and read its entry in `classicalSignatures`.
 2. Verify the token under its own trust anchor and match the imprint to the snapshot bytes.
 3. Take the 64 signature bytes from the snapshot and require their SHA-256 to equal the listed `signatureHash`.
-4. Add the accuracy to `genTime` and require this upper bound to be earlier than the deadline.
+4. Add the accuracy to `genTime` and require this upper bound to be earlier than the deadline. A token without an accuracy has no upper bound of its own; the next section gives the rule.
 
 The component does not make this decision; the test holds the example caller. The tokens state an accuracy of one second. An upper bound before 2026-12-02T00:00:00Z keeps the signature countable. A bound at that instant, a bound one second later and a missing token do not. A valid token over a record with another signature does not cover the listed one. A changed record byte, a changed token signature and an unrelated test root are rejected.
 
 The test checks only these fixed tokens: certificate chain to the test root, CMS signature, message digest, content type and imprint, with the ML-DSA conventions of [RFC 9882](https://www.rfc-editor.org/rfc/rfc9882.html). Request, policy, certificate identifier, certificate validity and signer purpose checks belong to a complete RFC 3161 verifier. OpenSSL 3.5.9 `ts` cannot verify an ML-DSA-87 token, so the test uses Node's ML-DSA support and fails on a runtime without it.
 
 Every `genTime` is a synthetic value chosen for the test. The earliest, 2026-12-01T00:00:00Z, follows the first commit of the record on 2026-11-26; `tokensGeneratedOn` gives the actual generation date, after the deadline. No private key is published. A deployment needs a time-stamping authority whose clock, policy and certificate status the relying party accepts.
+
+### Latest creation time of a timestamp token
+
+Every deadline comparison in this document uses the latest time at which the token can have been created: `genTime` plus the accuracy. This includes a token that covers a log checkpoint and a token that renews an RSA token before its deadline. The comparison is exact to one microsecond, and a time equal to the deadline is not before it. Cutting `genTime` or the accuracy to milliseconds before the addition can count a token that reaches the deadline.
+
+[RFC 3161 section 2.4.2](https://www.rfc-editor.org/rfc/rfc3161.html#section-2.4.2) makes the accuracy optional, and makes each of its seconds, milliseconds and microseconds optional. If the accuracy is present, an absent part is zero, and an accuracy with no part is zero. If the accuracy itself is absent, it is unknown, not zero. The RFC says that it may then be available through other means, such as the TSA policy. The token then has no latest time, and the signature that it covers does not count, however early `genTime` is.
+
+A relying party can configure an accuracy for a TSA that it has authenticated. That value never comes from the token; a policy identifier in the token is not an accuracy. It is used only if the token states no accuracy, so it cannot reduce a stated one.
+
+Two rules belong to this component, not to the RFC. A part of `genTime` below one microsecond is rounded up to the next microsecond. A negative number of seconds is refused, because the RFC gives no range for the seconds. The range of 1 to 999 for milliseconds and microseconds, and the rule that a fraction does not end in zero, come from the RFC.
+
+The [timestamp accuracy vector](vectors/timestamp-accuracy.json) holds thirteen cases over the operation record and the RSA renewal record, and six validly signed tokens with a wrong form and the expected error of each. In two pairs only the accuracy decides: a renewal with an accuracy of one second counts and the same renewal without one does not, and a configured accuracy of zero does not change a stated second. A test signer issued every token with ML-DSA-87, and every `genTime` is synthetic. The latest time is a statement of the TSA; it does not show that the TSA clock is right.
 
 ### Coverage of external-log checkpoints
 

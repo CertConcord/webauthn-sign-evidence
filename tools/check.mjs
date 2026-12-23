@@ -68,6 +68,14 @@ for (const item of Object.values(renewal.tokens)) {
   assert.match(item.tokenDerSha256, /^[a-f0-9]{64}$/);
   assert.match(item.tokenDerBase64, /^[A-Za-z0-9+/]+={0,2}$/);
 }
+const accuracy = json('vectors/timestamp-accuracy.json');
+assert.equal(accuracy.issuedByTsa, false);
+assert.equal(accuracy.genTimeIsSynthetic, true);
+assert.equal(new Set([...accuracy.cases, ...accuracy.refused].map(item => item.id)).size, 19);
+for (const {token} of [...accuracy.cases, ...accuracy.refused]) {
+  assert(Object.hasOwn(accuracy.covered, token.covered));
+  assert.match(token.tokenDerBase64, /^[A-Za-z0-9+/]+={0,2}$/);
+}
 const transition = json('vectors/log-signature-transition.json');
 assert.equal(transition.privateKeysPublic, true);
 assert.equal(new Set(transition.cases.map(item => item.id)).size, 8);

@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
 import {readFileSync} from 'node:fs';
 import test from 'node:test';
-import {checkFixedToken} from './fixed-timestamp-token.mjs';
+import {checkFixedToken, isBefore, latestTime} from './fixed-timestamp-token.mjs';
 import {restoreSyntheticLogProofArtifact, verifySyntheticTiledLogProof} from './log-proof.mjs';
 
 const load = name => JSON.parse(readFileSync(new URL('../vectors/' + name, import.meta.url), 'utf8'));
@@ -53,9 +53,9 @@ function counts({signature, noteSha256}, tokens, deadline = vector.classicalDead
   return tokens.some(name => {
     const token = vector.tokens[name];
     const bytes = coveredBytes(token.covered);
-    const {upperBound} = checkFixedToken(base64(token.tokenDerBase64), bytes, anchor);
+    const latest = latestTime(checkFixedToken(base64(token.tokenDerBase64), bytes, anchor));
     const {publicKeyRawHex, notes} = contents(bytes);
-    return upperBound < Date.parse(deadline) && publicKeyRawHex === policy.publicKeyRawHex &&
+    return isBefore(latest, deadline) && publicKeyRawHex === policy.publicKeyRawHex &&
       notes.some(note => digest('sha256', note) === noteSha256 &&
         signatureHashes(note).includes(signature.signatureHash));
   });
@@ -89,9 +89,9 @@ test('every token is valid for its covered bytes', () => {
   for (const [name, token] of Object.entries(vector.tokens)) {
     const bytes = base64(token.tokenDerBase64);
     assert.equal(digest('sha256', bytes), token.tokenDerSha256, name);
-    const {genTime, upperBound} = checkFixedToken(bytes, coveredBytes(token.covered), anchor);
-    assert.equal(genTime, token.genTime, name);
-    assert(upperBound > Date.parse(vector.checkpointsFirstCommittedAt), name);
+    const time = checkFixedToken(bytes, coveredBytes(token.covered), anchor);
+    assert.equal(time.genTime, token.genTime, name);
+    assert(!isBefore(latestTime(time), vector.checkpointsFirstCommittedAt), name);
   }
 });
 

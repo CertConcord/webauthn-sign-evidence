@@ -2,6 +2,13 @@
 
 What changed for consumers of this component, by public snapshot, newest first.
 
+## Draft 01, eighth snapshot: accuracy of timestamp tokens
+
+- The rule for every deadline comparison is now complete. The latest time of a token is `genTime` plus its accuracy, exact to one microsecond, and it must be before the deadline.
+- A caller that read an absent accuracy as zero must change: such a token does not keep a signature countable, unless the relying party has configured an accuracy for that TSA. A configured value does not replace an accuracy that the token states.
+- `vectors/timestamp-accuracy.json` is new: thirteen cases with the result of each, and six refused tokens with the error of each.
+- Exported functions and their results do not change.
+
 ## Draft 01, seventh snapshot: stored proof older than the accepted checkpoint
 
 - `verifySyntheticOlderLogProof` is new. It verifies a stored log proof whose checkpoint is smaller than the checkpoint that the caller has accepted since. The caller passes the consistency path between the two as a separate argument and the accepted checkpoint as `acceptedCheckpointNoteBytes` in the policy.

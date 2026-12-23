@@ -35,6 +35,54 @@ const ML_DSA_87 = '300b0609608648016503040313';
 const TST_INFO = '060b2a864886f70d0109100104';
 const rawHex = node => node.raw.toString('hex');
 
+// RFC 3161 section 2.4.2: a fraction must not end in zero. A part below one
+// microsecond is rounded up, so the result is never earlier than the stated time.
+function timeMicros(text) {
+  const parts = /^(\d{4})(\d\d)(\d\d)(\d\d)(\d\d)(\d\d)(?:\.(\d*[1-9]))?Z$/.exec(text);
+  assert(parts, 'genTime');
+  const [, year, month, day, hour, minute, second, fraction = ''] = parts;
+  const whole = Date.parse(`${year}-${month}-${day}T${hour}:${minute}:${second}Z`);
+  assert(Number.isSafeInteger(whole), 'genTime');
+  return BigInt(whole) * 1000n + BigInt(fraction.slice(0, 6).padEnd(6, '0')) +
+    (fraction.length > 6 ? 1n : 0n);
+}
+
+function integer(node) {
+  const {content} = node;
+  assert(content.length > 0 && !(content.length > 1 &&
+    (content[0] === 0 && content[1] < 0x80 || content[0] === 0xff && content[1] >= 0x80)),
+  'DER minimal integer');
+  return BigInt.asIntN(8 * content.length, BigInt('0x' + content.toString('hex')));
+}
+
+// Accuracy ::= SEQUENCE {seconds INTEGER, millis [0] (1..999), micros [1] (1..999)}, each
+// optional. An absent field is zero. RFC 3161 gives no range for the seconds.
+function statedAccuracy(node) {
+  let previous = -1;
+  let total = 0n;
+  for (const field of elements(node.content)) {
+    const rank = [0x02, 0x80, 0x81].indexOf(field.tag);
+    assert(rank > previous, 'accuracy field order');
+    previous = rank;
+    const value = integer(field);
+    if (rank === 0) assert(value >= 0n, 'accuracy seconds');
+    else assert(value >= 1n && value <= 999n, 'accuracy range');
+    total += value * [1000000n, 1000n, 1n][rank];
+  }
+  return total;
+}
+
+// The latest creation time in microseconds, or null. The accuracy in the token always
+// decides. policyAccuracyMicros is what the caller has configured for this TSA, and it
+// is used only if the token states no accuracy.
+export function latestTime({genTimeMicros, accuracyMicros}, policyAccuracyMicros = null) {
+  const accuracy = accuracyMicros ?? policyAccuracyMicros;
+  return accuracy === null ? null : genTimeMicros + BigInt(accuracy);
+}
+
+export const isBefore = (latest, deadline) =>
+  latest !== null && latest < BigInt(Date.parse(deadline)) * 1000n;
+
 // Checks these fixed synthetic tokens only. It is not a general RFC 3161
 // verifier: requests, policy, certificate identifiers and purposes are not read.
 export function checkFixedToken(token, coveredBytes, anchorBytes) {
@@ -75,17 +123,14 @@ export function checkFixedToken(token, coveredBytes, anchorBytes) {
   assert(verify(null, signedBytes, signer.publicKey, signature.content), 'CMS signature');
 
   const [tstInfo] = elements(info);
-  const [, , messageImprint, , genTime, accuracy] =
-    open(tstInfo, 0x02, 0x06, 0x30, 0x02, 0x18, 0x30, 0x02);
+  const fields = elements(tstInfo.content);
+  const hasAccuracy = fields[5]?.tag === 0x30;
+  assert.deepEqual(fields.map(item => item.tag),
+    [0x02, 0x06, 0x30, 0x02, 0x18, ...(hasAccuracy ? [0x30] : []), 0x02], 'DER structure');
+  const [, , messageImprint, , genTime, accuracy] = fields;
   assert.equal(rawHex(messageImprint), '304f' + SHA512 + '0440' + digest('sha512', coveredBytes),
     'message imprint');
   const text = genTime.content.toString('ascii');
-  const parts = /^(\d{4})(\d\d)(\d\d)(\d\d)(\d\d)(\d\d)Z$/.exec(text);
-  assert(parts, 'genTime');
-  const [seconds] = open(accuracy, 0x02);
-  assert(seconds.content.length === 1 && seconds.content[0] < 0x80, 'accuracy');
-  // RFC 3161 section 2.4.2: genTime plus accuracy bounds the creation time.
-  return {genTime: text, upperBound: Date.parse(
-    `${parts[1]}-${parts[2]}-${parts[3]}T${parts[4]}:${parts[5]}:${parts[6]}Z`) +
-    seconds.content[0] * 1000};
+  return {genTime: text, genTimeMicros: timeMicros(text),
+    accuracyMicros: hasAccuracy ? statedAccuracy(accuracy) : null};
 }

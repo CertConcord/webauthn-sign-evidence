@@ -53,9 +53,11 @@ const imprint = covered => seq(SHA512, octets(hex(digest('sha512', covered))));
 export const request = covered => seq(int('01'), imprint(covered), POLICY, NONCE, TRUE);
 const attribute = (id, value) => seq(oid(id), der(0x31, value));
 
-export function issue(covered, genTime, serial) {
+// An accuracy other than one second is given as DER in hex; an empty string omits it.
+const oneSecond = '3003020101';
+export function issue(covered, genTime, serial, accuracyDerHex = oneSecond) {
   const info = seq(int('01'), POLICY, imprint(covered), int(serial), text(0x18, genTime),
-    seq(int('01')), NONCE); // Accuracy of one second.
+    hex(accuracyDerHex), NONCE);
   const issuerSerial = seq(seq(der(0xa4, name(rootName))), int('02'));
   const attributes = der(0x31, ...[
     attribute('2a864886f70d010903', TST_INFO),
@@ -72,5 +74,6 @@ export function issue(covered, genTime, serial) {
     seq(TST_INFO, der(0xa0, octets(info))), der(0xa0, signerCertificate),
     der(0x31, seq(int('01'), seq(name(rootName), int('02')), SHA512, retagged,
       ML_DSA_87, octets(signature))))));
-  return {genTime, accuracySeconds: 1, tokenDerSha256: digest('sha256', token), tokenDerBase64: token.toString('base64')};
+  return {genTime, ...(accuracyDerHex === oneSecond ? {accuracySeconds: 1} : {accuracyDerHex}),
+    tokenDerSha256: digest('sha256', token), tokenDerBase64: token.toString('base64')};
 }

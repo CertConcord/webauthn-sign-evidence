@@ -2,7 +2,8 @@ import assert from 'node:assert/strict';
 import {X509Certificate, createHash, verify} from 'node:crypto';
 import {readFileSync} from 'node:fs';
 import test from 'node:test';
-import {checkFixedToken, elements, open} from './fixed-timestamp-token.mjs';
+import {checkFixedToken, elements, isBefore, latestTime, open}
+  from './fixed-timestamp-token.mjs';
 import {restoreSyntheticOuterEvidence} from './outer-evidence.mjs';
 
 const load = name => JSON.parse(readFileSync(new URL('../vectors/' + name, import.meta.url), 'utf8'));
@@ -77,8 +78,8 @@ function readRenewal(name) {
   }
   const token = vector.tokens[name];
   const bytes = coveredBytes(token.covered);
-  const {upperBound} = checkFixedToken(base64(token.tokenDerBase64), bytes, anchor);
-  return {postQuantum: true, upperBound, held: contents(bytes)};
+  const latest = latestTime(checkFixedToken(base64(token.tokenDerBase64), bytes, anchor));
+  return {postQuantum: true, latest, held: contents(bytes)};
 }
 
 // Example caller. The first token holds two RSA signatures, on the token and on
@@ -89,9 +90,9 @@ function firstToken(name, deadline = vector.timestampDeadline) {
   const first = checkRsaToken(Buffer.from(outer.timestampResponseDerBytes()),
     outer.compactJwsBytes(), rsaRoot);
   if (name === null) return 'no-renewal';
-  const {postQuantum, upperBound, held} = readRenewal(name);
+  const {postQuantum, latest, held} = readRenewal(name);
   if (!postQuantum) return 'renewal-not-post-quantum';
-  if (upperBound >= Math.min(Date.parse(deadline), Date.parse(first.signer.validTo)))
+  if (!isBefore(latest, deadline) || !isBefore(latest, first.signer.validTo))
     return 'renewal-too-late';
   if (!held.snapshot?.equals(snapshot)) return 'snapshot-not-covered';
   if (!held.root?.equals(rsaRoot.raw)) return 'root-not-covered';
@@ -102,8 +103,8 @@ function firstToken(name, deadline = vector.timestampDeadline) {
 // over bytes that also hold its public key. The RSA token is not such coverage.
 function jwsSignature(name, deadline = vector.jwsDeadline) {
   if (name === null) return 'does-not-count';
-  const {postQuantum, upperBound, held} = readRenewal(name);
-  return postQuantum && upperBound < Date.parse(deadline) &&
+  const {postQuantum, latest, held} = readRenewal(name);
+  return postQuantum && isBefore(latest, deadline) &&
     held.snapshot?.equals(snapshot) && held.jwsKey?.equals(jwsKey) ? 'counts' : 'does-not-count';
 }
 
