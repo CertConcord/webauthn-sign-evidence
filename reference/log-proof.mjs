@@ -5,11 +5,13 @@ import {ed25519PublicKey} from './ed25519-public-key.mjs';
 const utf8 = new TextDecoder('utf-8', {fatal: true});
 const label = Buffer.alloc(7);
 label.write('CCWSL1\0', 'ascii');
+// The name identifies the field layout. The one tile can be partial or full.
 const artifactFormat = 'synthetic-one-partial-tile-proof-v1';
 const artifactKeys = ['format', 'entryIndex', 'checkpointNoteBase64',
   'entryBundleBase64', 'levelZeroTileBase64', 'inclusionPathHex',
   'consistencyPathHex'];
 const localInputBound = 131072;
+const fullTileWidth = 256;
 const byteViewPrototype = Object.getPrototypeOf(Uint8Array.prototype);
 const nativeByteLength = Object.getOwnPropertyDescriptor(
   byteViewPrototype, 'byteLength').get;
@@ -119,11 +121,13 @@ function merkleRoot(hashes) {
     merkleRoot(hashes.slice(split)));
 }
 
-function auditRoot(leaf, index, size, pathHex) {
-  const path = pathNodes(pathHex, inclusionNodeCount(index, size), 'inclusion');
+// Folds a path into the root. Width 1 starts at the leaf. The full tile width starts
+// at the root of the level-zero tile that holds the entry: a tree splits at powers
+// of two, so each such tile, partial or full, is one subtree.
+function auditRoot(start, index, size, path, width) {
   let cursor = 0;
   const visit = (hash, i, n) => {
-    if (n === 1) return hash;
+    if (n <= width) return hash;
     const split = largestPowerBelow(n);
     if (i < split) {
       const left = visit(hash, i, split);
@@ -134,7 +138,7 @@ function auditRoot(leaf, index, size, pathHex) {
     if (cursor >= path.length) throw new TypeError('Short inclusion path');
     return nodeHash(path[cursor++], right);
   };
-  const root = visit(leaf, index, size);
+  const root = visit(start, index, size);
   if (cursor !== path.length) throw new TypeError('Long inclusion path');
   return root;
 }
@@ -286,8 +290,8 @@ function signedCheckpoint(rawBytes, trust) {
   if (!/^(?:0|[1-9][0-9]*)$/.test(sizeText))
     throw new TypeError('Noncanonical checkpoint size');
   const size = Number(sizeText);
-  if (!Number.isSafeInteger(size) || size < 1 || size > 255)
-    throw new TypeError('Checkpoint exceeds the one-partial-tile scope');
+  if (!Number.isSafeInteger(size) || size < 1)
+    throw new TypeError('Checkpoint size must be a positive safe integer');
   const root = canonicalBase64(rootText, 'checkpoint root');
   if (root.length !== 32) throw new TypeError('Checkpoint root must be 32 bytes');
   if (trust.signatureScheme === 'ml-dsa-87')
@@ -381,7 +385,8 @@ export function restoreSyntheticLogProofArtifact(artifactBytes) {
   };
 }
 
-// Offline one-partial-tile verification only. Trust comes solely from policy.
+// Offline verification with the one level-zero tile that holds the entry. Trust
+// comes solely from policy.
 // The caller must validate policy.origin against C2SP Checkpoints v1.1.0 origin
 // syntax before this call; this sample checks only its exact signed equality.
 export function verifySyntheticTiledLogProof(jwsBytes, proof, policy) {
@@ -431,23 +436,34 @@ export function verifySyntheticTiledLogProof(jwsBytes, proof, policy) {
     throw new TypeError('Previous ML-DSA-87 checkpoint is later than the current checkpoint');
   if (!Number.isSafeInteger(index) || index < 0 || index >= current.size)
     throw new TypeError('Log entry index is outside the signed tree');
-  const entries = bundleEntries(proof.entryBundleBytes, current.size);
-  if (!entries[index].equals(expectedEntry))
+  // Bit operators would cut an index to 32 bits.
+  const tileStart = Math.floor(index / fullTileWidth) * fullTileWidth;
+  const position = index % fullTileWidth;
+  const width = Math.min(fullTileWidth, current.size - tileStart);
+  const entries = bundleEntries(proof.entryBundleBytes, width);
+  if (!entries[position].equals(expectedEntry))
     throw new TypeError('Logged entry differs from the complete JWS digest entry');
-  const tileWidth = 32 * current.size;
+  const tileWidth = 32 * width;
   const tile = bytes(proof.levelZeroTileBytes, 'level-zero tile',
     {minimum: tileWidth, maximum: tileWidth,
-      error: 'Level-zero partial tile has wrong width'});
+      error: `Level-zero ${width === fullTileWidth ? 'full' : 'partial'} tile has wrong width`});
   const hashes = entries.map((entry, index) => {
     const hash = leafHash(entry);
     if (!hash.equals(tile.subarray(index * 32, (index + 1) * 32)))
       throw new TypeError('Entry bundle and level-zero tile disagree');
     return hash;
   });
-  if (!merkleRoot(hashes).equals(current.root))
+  const tileRoot = merkleRoot(hashes);
+  if (current.size < fullTileWidth && !tileRoot.equals(current.root))
     throw new TypeError('Tile does not reconstruct signed checkpoint root');
-  if (!auditRoot(hashes[index], index, current.size,
-    proof.inclusionPathHex).equals(current.root))
+  const inclusionPath = pathNodes(proof.inclusionPathHex,
+    inclusionNodeCount(index, current.size), 'inclusion');
+  if (current.size >= fullTileWidth) {
+    const upperPath = inclusionPath.slice(inclusionNodeCount(position, width));
+    if (!auditRoot(tileRoot, index, current.size, upperPath, fullTileWidth).equals(current.root))
+      throw new TypeError('Tile does not reach signed checkpoint root');
+  }
+  if (!auditRoot(hashes[position], index, current.size, inclusionPath, 1).equals(current.root))
     throw new TypeError('Inclusion path does not reach signed checkpoint root');
   const consistency = consistencyRoots(previous.root, previous.size,
     current.size, proof.consistencyPathHex);
@@ -456,7 +472,7 @@ export function verifySyntheticTiledLogProof(jwsBytes, proof, policy) {
     throw new TypeError('Checkpoint consistency proof failed');
   return Object.freeze({
     entrySha256: sha256(expectedEntry).toString('hex'),
-    leafSha256: hashes[index].toString('hex'),
+    leafSha256: hashes[position].toString('hex'),
     previousSize: previous.size,
     currentSize: current.size,
     index,

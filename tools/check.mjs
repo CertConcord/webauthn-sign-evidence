@@ -81,6 +81,13 @@ for (const item of equalSize.cases)
   for (const name of [item.accepted, item.proof])
     assert(Object.hasOwn(name.startsWith('transition:') ? transition.notes : equalSize.notes,
       name.replace('transition:', '')), name);
+const largerTree = json('vectors/log-larger-tree.json');
+assert.equal(largerTree.privateKeysPublic, true);
+assert.equal(new Set([...largerTree.accepted, ...largerTree.rejected].map(item => item.id)).size, 18);
+for (const item of largerTree.accepted)
+  for (const name of [item.previous, item.current])
+    assert(Object.hasOwn(name.startsWith('transition:') ? transition.notes : largerTree.notes,
+      name.replace('transition:', '')), name);
 const argsFraming = json('vectors/source-v6-args-framing.json');
 assert.equal(argsFraming.source.citedCoseIndividual01Sha256,
   relatedIetfDrafts[0].sha256);

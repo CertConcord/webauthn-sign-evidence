@@ -2,6 +2,13 @@
 
 What changed for consumers of this component, by public snapshot, newest first.
 
+## Draft 01, sixth snapshot: logs with more than 255 entries
+
+- `verifySyntheticTiledLogProof` now accepts checkpoints of more than 255 entries, up to the safe-integer range; they were rejected before. The bundle and the tile are those that hold the entry, and the tile can be full. Results and errors for smaller trees do not change.
+- The artifact format keeps its name, fields and limit of 131072 bytes. A stored proof does not change, but a proof with long entries can exceed the limit.
+- The error for an unsupported size is now "Checkpoint size must be a positive safe integer".
+- `vectors/log-larger-tree.json` is new: seven accepted proofs and eleven rejected changes with the error of each.
+
 ## Draft 01, fifth snapshot: accepted checkpoint of the same size
 
 - `verifySyntheticTiledLogProof` now accepts a previous checkpoint of the same size as the current one when both roots are equal and the consistency path is empty; such input was rejected before. Results for a smaller previous checkpoint do not change.
