@@ -68,6 +68,12 @@ for (const item of Object.values(renewal.tokens)) {
   assert.match(item.tokenDerSha256, /^[a-f0-9]{64}$/);
   assert.match(item.tokenDerBase64, /^[A-Za-z0-9+/]+={0,2}$/);
 }
+const transition = json('vectors/log-signature-transition.json');
+assert.equal(transition.privateKeysPublic, true);
+assert.equal(new Set(transition.cases.map(item => item.id)).size, 8);
+for (const item of transition.cases)
+  for (const name of [item.five, item.seven])
+    assert.match(transition.notes[name], /^[A-Za-z0-9+/]+={0,2}$/);
 const argsFraming = json('vectors/source-v6-args-framing.json');
 assert.equal(argsFraming.source.citedCoseIndividual01Sha256,
   relatedIetfDrafts[0].sha256);

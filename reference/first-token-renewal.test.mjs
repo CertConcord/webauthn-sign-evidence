@@ -120,6 +120,9 @@ test('the first token and its TSA certificate verify under the RSA test root', (
   assert.throws(() => checkRsaToken(changed, jws, rsaRoot), /RSA token signature/);
   assert.throws(() => checkRsaToken(response, jws, new X509Certificate(responses.otherTestRootPem)),
     /RSA certificate chain/);
+  const otherJws = Buffer.from(jws);
+  otherJws[0] ^= 1;
+  assert.throws(() => checkRsaToken(response, otherJws, rsaRoot), {message: /^RSA token imprint/});
 });
 
 test('the snapshot holds the TSA certificate but neither the root nor the JWS key', () => {

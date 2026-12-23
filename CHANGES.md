@@ -2,6 +2,12 @@
 
 What changed for consumers of this component, by public snapshot, newest first.
 
+## Draft 01, fourth snapshot: change of a log to ML-DSA-87
+
+- `vectors/log-signature-transition.json` is new: eight cases of an external log that changes from Ed25519 to ML-DSA-87, with the result of each verification step and the error of each rejection.
+- A stored proof continues across the change only through one checkpoint with both signatures, which the log signs before it signs a larger tree; the caller runs one verification with each policy.
+- The `ml-dsa-87` policy is now documented for an external log that has moved to ML-DSA-87 as well; exported functions and their results do not change.
+
 ## Draft 01, third snapshot: renewal of an RSA timestamp token
 
 - `vectors/first-token-renewal.json` is new: ML-DSA-87 RFC 3161 tokens over an outer snapshot that holds an RSA timestamp token, with nine cases that state whether that token still counts after the tier B deadline, by default 2027-03-15T00:00:00Z.

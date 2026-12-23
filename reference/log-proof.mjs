@@ -168,7 +168,8 @@ function consistencyRoots(oldRoot, oldSize, newSize, pathHex) {
   return roots;
 }
 
-// ML-DSA-87 checkpoints of a self-operated log (C2SP tlog-checkpoint and
+// ML-DSA-87 checkpoints of a self-operated log, or of an external log that has
+// moved to ML-DSA-87 (C2SP tlog-checkpoint and
 // tlog-cosignature at a29318317776ae8a0e65ff45cfe450fd935a1aca). The log signs a
 // CosignedSubtree as its own cosigner, so the key name is the log origin. Until
 // C2SP assigns a one-byte type, the signed-note type is 0xff followed by a fixed
@@ -402,7 +403,8 @@ export function verifySyntheticTiledLogProof(jwsBytes, proof, policy) {
   };
   if (typeof trust.origin !== 'string' || typeof trust.keyName !== 'string')
     throw new TypeError('Proof and independent log policy are required');
-  // Ed25519 is the external-log default; ML-DSA-87 is the self-operated log.
+  // Ed25519 is the external-log default. ML-DSA-87 is a self-operated log or an
+  // external log that has moved to ML-DSA-87.
   const scheme = policy.signatureScheme;
   if (scheme !== undefined && scheme !== 'ed25519-external' && scheme !== 'ml-dsa-87')
     throw new TypeError('Unsupported log signature scheme');
