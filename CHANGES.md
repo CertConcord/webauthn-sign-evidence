@@ -2,6 +2,12 @@
 
 What changed for consumers of this component, by public snapshot, newest first.
 
+## Draft 01, third snapshot: renewal of an RSA timestamp token
+
+- `vectors/first-token-renewal.json` is new: ML-DSA-87 RFC 3161 tokens over an outer snapshot that holds an RSA timestamp token, with nine cases that state whether that token still counts after the tier B deadline, by default 2027-03-15T00:00:00Z.
+- A caller that preserves an outer snapshot must renew its RSA token before that deadline and inside the TSA certificate validity, over the exact snapshot and the RSA root certificate; the existing RSA second token is not a renewal.
+- Exported functions and their results do not change.
+
 ## Draft 01, second snapshot: external-log checkpoint coverage
 
 - `vectors/log-checkpoint-coverage.json` is new: ML-DSA-87 RFC 3161 tokens over records of the external-log Ed25519 checkpoints, with 12 cases that state which checkpoint signature still counts after the tier A deadline.

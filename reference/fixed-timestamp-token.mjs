@@ -5,7 +5,7 @@ import {X509Certificate, createHash, verify} from 'node:crypto';
 const digest = (algorithm, value) => createHash(algorithm).update(value).digest('hex');
 
 // Strict DER for the fixed tokens: definite minimal lengths, no trailing bytes.
-function elements(bytes) {
+export function elements(bytes) {
   const result = [];
   for (let rest = bytes; rest.length !== 0;) {
     let length = rest[1];
@@ -24,7 +24,7 @@ function elements(bytes) {
   return result;
 }
 
-function open(node, ...tags) {
+export function open(node, ...tags) {
   const list = elements(node.content);
   assert.deepEqual(list.map(item => item.tag), tags, 'DER structure');
   return list;

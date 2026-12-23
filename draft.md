@@ -149,6 +149,16 @@ A verified Ed25519 log proof lists two signatures in `classicalSignatures`, the 
 
 The test holds the example caller, and the component does not make this decision. Every `genTime` is synthetic: the earliest, 2026-12-01T00:00:00Z, follows the first commit of the checkpoints on 2026-11-27, and `tokensGeneratedOn` gives the actual generation date, after the deadline. No Ed25519 signature was made for this vector.
 
+### Post-quantum renewal of the first timestamp token
+
+The first RFC 3161 token in the outer snapshot `S1` is signed with RSA, and so is its TSA certificate. The second token in `vectors/later-timestamp.json` is also signed with RSA, so it does not renew the first one. Under the Framework classical tiers, RSA is tier B, with a default deadline of 2027-03-15T00:00:00Z; a relying party can set another. After the deadline the first token counts only with post-quantum coverage evidence obtained before it. The renewal must also fall inside the validity period of the TSA certificate.
+
+[The renewal vector](vectors/first-token-renewal.json) covers one record that holds the exact 2538 bytes of `S1` and the RSA root certificate, which `S1` does not hold. An ML-DSA-87 token over that record keeps both RSA signatures countable. A missing renewal, the RSA second token, an upper time bound at the deadline, a record without the root or with another root, the 256 RSA signature bytes alone, and a snapshot with another valid first transaction do not. The SHA-512 imprint of the renewal covers the TSA certificate bytes in `S1`, so a later exchange of that certificate is detected without the SHA-1 certificate identifier in the RSA token.
+
+The renewal does not make the Ed25519 signature of `J` count. It comes after the tier A deadline of 2026-12-02T00:00:00Z, so it cannot cover a tier A signature in time, even in the case whose record also holds the public key of `J`. In addition, the RSA token is not post-quantum coverage, and `S1` does not hold that public key.
+
+The test holds the example caller, and the component does not make this decision. A test signer issued every renewal token, and no TSA took part. The tokens before the deadline carry the date on which they were generated; the one at the deadline is synthetic. No RSA or Ed25519 signature was made for this vector.
+
 ### Conditional tiled-log proof candidate
 
 Checkpoints of a self-operated log are signed with ML-DSA-87. Ed25519 checkpoints are accepted only from an externally operated log, as a named external exception that is verified only. A stored checkpoint is preserved evidence, so it follows the tier A deadline, by default 2026-12-02T00:00:00Z: after it, the checkpoint counts only with post-quantum coverage evidence obtained before the deadline. The Ed25519 path has no evaluation time, so its result lists the verified previous and current checkpoint signatures in `classicalSignatures`, in that order, each with role `log-checkpoint` and the SHA-256 of the 64-byte signature, for a caller with an evaluation time to check against the tier deadline. ML-DSA-87 results list none. Every Ed25519 checkpoint in this section except the ML-DSA-87 vector below models such an external log; `reference/log-proof.mjs` verifies and never signs.

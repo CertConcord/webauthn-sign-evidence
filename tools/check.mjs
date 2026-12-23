@@ -59,6 +59,15 @@ for (const item of Object.values(logCoverage.tokens)) {
   assert.match(item.tokenDerSha256, /^[a-f0-9]{64}$/);
   assert.match(item.tokenDerBase64, /^[A-Za-z0-9+/]+={0,2}$/);
 }
+const renewal = json('vectors/first-token-renewal.json');
+assert.equal(renewal.issuedByTsa, false);
+assert.deepEqual(renewal.syntheticGenTimes, ['renewalAtDeadline']);
+assert.equal(new Set(renewal.cases.map(item => item.id)).size, 9);
+for (const item of Object.values(renewal.tokens)) {
+  assert(Object.hasOwn(renewal.covered, item.covered));
+  assert.match(item.tokenDerSha256, /^[a-f0-9]{64}$/);
+  assert.match(item.tokenDerBase64, /^[A-Za-z0-9+/]+={0,2}$/);
+}
 const argsFraming = json('vectors/source-v6-args-framing.json');
 assert.equal(argsFraming.source.citedCoseIndividual01Sha256,
   relatedIetfDrafts[0].sha256);
