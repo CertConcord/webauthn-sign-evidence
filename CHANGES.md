@@ -2,6 +2,13 @@
 
 What changed for consumers of this component, by public snapshot, newest first.
 
+## Draft 01, seventh snapshot: stored proof older than the accepted checkpoint
+
+- `verifySyntheticOlderLogProof` is new. It verifies a stored log proof whose checkpoint is smaller than the checkpoint that the caller has accepted since. The caller passes the consistency path between the two as a separate argument and the accepted checkpoint as `acceptedCheckpointNoteBytes` in the policy.
+- The result does not update the accepted checkpoint. It has its own field names, `checkpointSize` and `acceptedSize`, not `previousSize` and `currentSize`.
+- `verifySyntheticTiledLogProof`, its results and errors, and the artifact format do not change.
+- `vectors/log-older-proof.json` is new: seven accepted and fourteen rejected cases with the error of each.
+
 ## Draft 01, sixth snapshot: logs with more than 255 entries
 
 - `verifySyntheticTiledLogProof` now accepts checkpoints of more than 255 entries, up to the safe-integer range; they were rejected before. The bundle and the tile are those that hold the entry, and the tile can be full. Results and errors for smaller trees do not change.

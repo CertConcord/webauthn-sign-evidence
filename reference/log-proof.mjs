@@ -385,26 +385,18 @@ export function restoreSyntheticLogProofArtifact(artifactBytes) {
   };
 }
 
-// Offline verification with the one level-zero tile that holds the entry. Trust
-// comes solely from policy.
-// The caller must validate policy.origin against C2SP Checkpoints v1.1.0 origin
-// syntax before this call; this sample checks only its exact signed equality.
-export function verifySyntheticTiledLogProof(jwsBytes, proof, policy) {
-  if (proof === null || typeof proof !== 'object' ||
-      policy === null || typeof policy !== 'object')
-    throw new TypeError('Proof and independent log policy are required');
-  // Own the accepted prior bytes before any proof accessor can run.
-  const previousCheckpointNoteBytes = bytes(
-    policy.previousCheckpointNoteBytes, 'previous checkpoint', {minimum: 1,
-      maximum: localInputBound,
-      error: 'Checkpoint is empty or outside the synthetic size bound'});
-  // Use one trust identity for the current and previously accepted checkpoint.
+// Reads each policy field once, before any proof accessor can run.
+function logTrust(policy, noteField, noteName) {
+  // Own the separately accepted checkpoint bytes before any proof accessor can run.
+  const noteBytes = bytes(policy[noteField], noteName, {minimum: 1,
+    maximum: localInputBound,
+    error: 'Checkpoint is empty or outside the synthetic size bound'});
+  // Use one trust identity for both checkpoints.
   const trust = {
     origin: policy.origin,
     keyName: policy.keyName,
     keyIdHex: policy.keyIdHex,
     publicKeyRawHex: policy.publicKeyRawHex,
-    previousCheckpointNoteBytes,
   };
   if (typeof trust.origin !== 'string' || typeof trust.keyName !== 'string')
     throw new TypeError('Proof and independent log policy are required');
@@ -422,24 +414,18 @@ export function verifySyntheticTiledLogProof(jwsBytes, proof, policy) {
       throw new TypeError('ML-DSA-87 future skew must be a nonnegative integer');
     Object.assign(trust, {signatureScheme: scheme, at, maxFutureSkew});
   }
-  const expectedEntry = syntheticJwsLogEntry(jwsBytes);
-  const index = proof.entryIndex;
-  const current = signedCheckpoint(proof.checkpointNoteBytes, trust);
-  const previous = signedCheckpoint(trust.previousCheckpointNoteBytes, trust);
-  if (!(previous.size <= current.size))
-    throw new TypeError('Previous checkpoint is larger than the current checkpoint');
-  // A cosignature states the largest tree its cosigner has seen as of its time, so
-  // a smaller tree cannot carry the later time. Equal times do not conflict, nor
-  // do two signatures over one tree in either order.
-  if (trust.signatureScheme === 'ml-dsa-87' && previous.size < current.size &&
-      BigInt(previous.timestamp) > BigInt(current.timestamp))
-    throw new TypeError('Previous ML-DSA-87 checkpoint is later than the current checkpoint');
-  if (!Number.isSafeInteger(index) || index < 0 || index >= current.size)
+  return {trust, noteBytes};
+}
+
+// Checks the entry against the bundle, the tile, the inclusion path and the root of
+// one signed checkpoint, and returns its leaf hash.
+function includedLeaf(proof, index, checkpoint, expectedEntry) {
+  if (!Number.isSafeInteger(index) || index < 0 || index >= checkpoint.size)
     throw new TypeError('Log entry index is outside the signed tree');
   // Bit operators would cut an index to 32 bits.
   const tileStart = Math.floor(index / fullTileWidth) * fullTileWidth;
   const position = index % fullTileWidth;
-  const width = Math.min(fullTileWidth, current.size - tileStart);
+  const width = Math.min(fullTileWidth, checkpoint.size - tileStart);
   const entries = bundleEntries(proof.entryBundleBytes, width);
   if (!entries[position].equals(expectedEntry))
     throw new TypeError('Logged entry differs from the complete JWS digest entry');
@@ -454,17 +440,43 @@ export function verifySyntheticTiledLogProof(jwsBytes, proof, policy) {
     return hash;
   });
   const tileRoot = merkleRoot(hashes);
-  if (current.size < fullTileWidth && !tileRoot.equals(current.root))
+  if (checkpoint.size < fullTileWidth && !tileRoot.equals(checkpoint.root))
     throw new TypeError('Tile does not reconstruct signed checkpoint root');
   const inclusionPath = pathNodes(proof.inclusionPathHex,
-    inclusionNodeCount(index, current.size), 'inclusion');
-  if (current.size >= fullTileWidth) {
+    inclusionNodeCount(index, checkpoint.size), 'inclusion');
+  if (checkpoint.size >= fullTileWidth) {
     const upperPath = inclusionPath.slice(inclusionNodeCount(position, width));
-    if (!auditRoot(tileRoot, index, current.size, upperPath, fullTileWidth).equals(current.root))
+    if (!auditRoot(tileRoot, index, checkpoint.size, upperPath, fullTileWidth).equals(checkpoint.root))
       throw new TypeError('Tile does not reach signed checkpoint root');
   }
-  if (!auditRoot(hashes[position], index, current.size, inclusionPath, 1).equals(current.root))
+  if (!auditRoot(hashes[position], index, checkpoint.size, inclusionPath, 1).equals(checkpoint.root))
     throw new TypeError('Inclusion path does not reach signed checkpoint root');
+  return hashes[position];
+}
+
+// Offline verification with the one level-zero tile that holds the entry. Trust
+// comes solely from policy.
+// The caller must validate policy.origin against C2SP Checkpoints v1.1.0 origin
+// syntax before this call; this sample checks only its exact signed equality.
+export function verifySyntheticTiledLogProof(jwsBytes, proof, policy) {
+  if (proof === null || typeof proof !== 'object' ||
+      policy === null || typeof policy !== 'object')
+    throw new TypeError('Proof and independent log policy are required');
+  const {trust, noteBytes: previousCheckpointNoteBytes} = logTrust(policy,
+    'previousCheckpointNoteBytes', 'previous checkpoint');
+  const expectedEntry = syntheticJwsLogEntry(jwsBytes);
+  const index = proof.entryIndex;
+  const current = signedCheckpoint(proof.checkpointNoteBytes, trust);
+  const previous = signedCheckpoint(previousCheckpointNoteBytes, trust);
+  if (!(previous.size <= current.size))
+    throw new TypeError('Previous checkpoint is larger than the current checkpoint');
+  // A cosignature states the largest tree its cosigner has seen as of its time, so
+  // a smaller tree cannot carry the later time. Equal times do not conflict, nor
+  // do two signatures over one tree in either order.
+  if (trust.signatureScheme === 'ml-dsa-87' && previous.size < current.size &&
+      BigInt(previous.timestamp) > BigInt(current.timestamp))
+    throw new TypeError('Previous ML-DSA-87 checkpoint is later than the current checkpoint');
+  const hash = includedLeaf(proof, index, current, expectedEntry);
   const consistency = consistencyRoots(previous.root, previous.size,
     current.size, proof.consistencyPathHex);
   if (!consistency.old.equals(previous.root) ||
@@ -472,7 +484,7 @@ export function verifySyntheticTiledLogProof(jwsBytes, proof, policy) {
     throw new TypeError('Checkpoint consistency proof failed');
   return Object.freeze({
     entrySha256: sha256(expectedEntry).toString('hex'),
-    leafSha256: hashes[position].toString('hex'),
+    leafSha256: hash.toString('hex'),
     previousSize: previous.size,
     currentSize: current.size,
     index,
@@ -485,6 +497,49 @@ export function verifySyntheticTiledLogProof(jwsBytes, proof, policy) {
       // External-log Ed25519 is verification only; a caller with an
       // evaluation time applies the classical deadline to these signatures.
       classicalSignatures: Object.freeze([previous, current].map(checkpoint =>
+        Object.freeze({algorithm: 'ed25519', role: 'log-checkpoint',
+          signatureHash: checkpoint.signatureHash}))),
+    }),
+  });
+}
+
+// Verifies a stored proof whose checkpoint is older and smaller than the checkpoint that
+// the caller has accepted since. laterConsistencyPathHex connects the two; the
+// consistency path inside the proof belongs to an earlier step and is not read. The
+// result does not replace the accepted checkpoint.
+export function verifySyntheticOlderLogProof(jwsBytes, proof, laterConsistencyPathHex, policy) {
+  if (proof === null || typeof proof !== 'object' ||
+      policy === null || typeof policy !== 'object')
+    throw new TypeError('Proof and independent log policy are required');
+  const {trust, noteBytes: acceptedCheckpointNoteBytes} = logTrust(policy,
+    'acceptedCheckpointNoteBytes', 'accepted checkpoint');
+  const expectedEntry = syntheticJwsLogEntry(jwsBytes);
+  const index = proof.entryIndex;
+  const older = signedCheckpoint(proof.checkpointNoteBytes, trust);
+  const accepted = signedCheckpoint(acceptedCheckpointNoteBytes, trust);
+  if (!(older.size < accepted.size))
+    throw new TypeError('Accepted checkpoint is not larger than the checkpoint of the proof');
+  if (trust.signatureScheme === 'ml-dsa-87' &&
+      BigInt(older.timestamp) > BigInt(accepted.timestamp))
+    throw new TypeError('ML-DSA-87 checkpoint of the proof is later than the accepted checkpoint');
+  const hash = includedLeaf(proof, index, older, expectedEntry);
+  const consistency = consistencyRoots(older.root, older.size, accepted.size,
+    laterConsistencyPathHex);
+  if (!consistency.old.equals(older.root) || !consistency.current.equals(accepted.root))
+    throw new TypeError('Checkpoint consistency proof failed');
+  return Object.freeze({
+    entrySha256: sha256(expectedEntry).toString('hex'),
+    leafSha256: hash.toString('hex'),
+    index,
+    checkpointSize: older.size,
+    checkpointSha256: older.noteSha256,
+    acceptedSize: accepted.size,
+    acceptedCheckpointSha256: accepted.noteSha256,
+    ...(trust.signatureScheme === 'ml-dsa-87' ? {
+      checkpointTimestamp: older.timestamp,
+      acceptedCheckpointTimestamp: accepted.timestamp,
+    } : {
+      classicalSignatures: Object.freeze([older, accepted].map(checkpoint =>
         Object.freeze({algorithm: 'ed25519', role: 'log-checkpoint',
           signatureHash: checkpoint.signatureHash}))),
     }),
