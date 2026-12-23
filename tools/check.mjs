@@ -74,6 +74,13 @@ assert.equal(new Set(transition.cases.map(item => item.id)).size, 8);
 for (const item of transition.cases)
   for (const name of [item.five, item.seven])
     assert.match(transition.notes[name], /^[A-Za-z0-9+/]+={0,2}$/);
+const equalSize = json('vectors/log-equal-size-checkpoint.json');
+assert.equal(equalSize.privateKeysPublic, true);
+assert.equal(new Set(equalSize.cases.map(item => item.id)).size, 10);
+for (const item of equalSize.cases)
+  for (const name of [item.accepted, item.proof])
+    assert(Object.hasOwn(name.startsWith('transition:') ? transition.notes : equalSize.notes,
+      name.replace('transition:', '')), name);
 const argsFraming = json('vectors/source-v6-args-framing.json');
 assert.equal(argsFraming.source.citedCoseIndividual01Sha256,
   relatedIetfDrafts[0].sha256);

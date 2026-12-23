@@ -127,8 +127,9 @@ test('the order check follows both signature checks and the size check', () => {
   const later = cases.get('previous-one-second-later');
   assert.throws(() => run({...later, current: 'otherSigningKey'}),
     /^TypeError: Invalid trusted checkpoint signature$/);
-  assert.throws(() => run({...later, previous: 'merged:edgeFutureCheckpointBase64'}),
-    /^TypeError: Previous checkpoint must precede current checkpoint$/);
+  assert.throws(() => run({previous: 'merged:currentCheckpointBase64',
+    current: 'merged:previousCheckpointBase64'}),
+  /^TypeError: Previous checkpoint is larger than the current checkpoint$/);
 });
 
 test('timestamps are compared as 64-bit integers', () => {

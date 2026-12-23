@@ -2,6 +2,13 @@
 
 What changed for consumers of this component, by public snapshot, newest first.
 
+## Draft 01, fifth snapshot: accepted checkpoint of the same size
+
+- `verifySyntheticTiledLogProof` now accepts a previous checkpoint of the same size as the current one when both roots are equal and the consistency path is empty; such input was rejected before. Results for a smaller previous checkpoint do not change.
+- Acceptance no longer shows that the log has grown. A caller that needs growth or a newer time must compare `previousSize` with `currentSize`, and `previousCheckpointTimestamp` with `checkpointTimestamp`.
+- The ML-DSA-87 time order rule applies only to a smaller previous checkpoint, and the size error is now "Previous checkpoint is larger than the current checkpoint".
+- `vectors/log-equal-size-checkpoint.json` is new: ten cases with the result or the error of each.
+
 ## Draft 01, fourth snapshot: change of a log to ML-DSA-87
 
 - `vectors/log-signature-transition.json` is new: eight cases of an external log that changes from Ed25519 to ML-DSA-87, with the result of each verification step and the error of each rejection.
