@@ -152,6 +152,17 @@ for (const field of ['previousCheckpointBase64', 'currentCheckpointBase64',
   'ed25519OnlyCheckpointBase64'])
   assert.match(mlDsaLog[field], /^[A-Za-z0-9+/]+={0,2}$/, field);
 
+const rejections = json('vectors/log-ml-dsa-87-checkpoint-rejections.json');
+assert.equal(rejections.privateKeysPublic, true);
+assert.equal(rejections.mergedVector, 'log-ml-dsa-87-checkpoint.json');
+assert.match(rejections.otherMlDsa87PublicKeyRawHex, /^[a-f0-9]{5184}$/);
+assert.match(rejections.mlDsa44PublicKeyRawHex, /^[a-f0-9]{2624}$/);
+for (const note of Object.values(rejections.notes))
+  assert.match(note.noteBase64, /^[A-Za-z0-9+/]+={0,2}$/);
+assert.equal(new Set(rejections.cases.map(item => item.id)).size, rejections.cases.length);
+assert.deepEqual(['accept', 'reject'].map(result =>
+  rejections.cases.filter(item => item.expected.result === result).length), [6, 15]);
+
 function walk(directory = '') {
   for (const entry of readdirSync(join(root, directory), {withFileTypes: true})) {
     if (entry.name === 'node_modules' || entry.name === '.runtime' || entry.name === '.git') continue;

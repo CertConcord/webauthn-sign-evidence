@@ -1,0 +1,15 @@
+# Changes
+
+What changed for consumers of this component, by public snapshot, newest first.
+
+## Draft 01 snapshot: ML-DSA-87 checkpoint order
+
+- `verifySyntheticTiledLogProof` with `signatureScheme` set to `ml-dsa-87` now rejects a previous checkpoint whose timestamp is later than that of the current checkpoint; such input was accepted before, equal timestamps are still accepted, and Ed25519 results do not change.
+- `vectors/log-ml-dsa-87-checkpoint-rejections.json` is new: 15 rejected checkpoint inputs, each paired with an accepted one, that an independent verifier can run.
+- The edition is `draft-01` and the package version is `0.1.0-draft.1`; the pinned source revisions do not change.
+
+## Draft 00 snapshot: first public snapshot
+
+- The edition label restarts at `draft-00` after `draft-17` and `draft-18`, with package version `0.1.0-draft.0`; compare editions by content, not by number.
+- `vectors/timestamp-coverage.json` is new: ML-DSA-87 RFC 3161 tokens over the exact operation record, with the four steps a caller takes to keep a listed Ed25519 signature countable after the tier A deadline.
+- `sources.json` now also pins the RFC texts behind those tokens; the pinned draft revisions, exported functions and their results are those of `draft-17`.

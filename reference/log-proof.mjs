@@ -421,6 +421,11 @@ export function verifySyntheticTiledLogProof(jwsBytes, proof, policy) {
   const previous = signedCheckpoint(trust.previousCheckpointNoteBytes, trust);
   if (!(previous.size < current.size))
     throw new TypeError('Previous checkpoint must precede current checkpoint');
+  // A cosignature states the largest tree its cosigner has seen as of its time, so
+  // the smaller tree cannot carry the later time. Equal times do not conflict.
+  if (trust.signatureScheme === 'ml-dsa-87' &&
+      BigInt(previous.timestamp) > BigInt(current.timestamp))
+    throw new TypeError('Previous ML-DSA-87 checkpoint is later than the current checkpoint');
   if (!Number.isSafeInteger(index) || index < 0 || index >= current.size)
     throw new TypeError('Log entry index is outside the signed tree');
   const entries = bundleEntries(proof.entryBundleBytes, current.size);
