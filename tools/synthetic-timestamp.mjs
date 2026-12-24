@@ -1,4 +1,4 @@
-// Issues synthetic ML-DSA-87 RFC 3161 tokens for the coverage vectors. Importing it
+// Issues synthetic ML-DSA-87 RFC 3161 tokens for the timestamp vectors. Importing it
 // creates one test root and signer in memory; their keys are never written.
 import {createHash, generateKeyPairSync, sign} from 'node:crypto';
 
@@ -13,9 +13,9 @@ function der(tag, ...parts) {
   return Buffer.concat([Buffer.from([tag, 0x80 | length.length]), length, content]);
 }
 const seq = (...parts) => der(0x30, ...parts);
-const oid = value => der(0x06, hex(value));
+export const oid = value => der(0x06, hex(value));
 const int = value => der(0x02, hex(value));
-const octets = value => der(0x04, value);
+export const octets = value => der(0x04, value);
 const text = (tag, value) => der(tag, Buffer.from(value, 'ascii'));
 const name = value => seq(der(0x31, seq(oid('550403'), text(0x0c, value))));
 const TRUE = der(0x01, hex('ff'));
@@ -36,10 +36,10 @@ function certificate({subject, issuer, key, issuerKey, serial, extensions}) {
 
 const rootName = 'CertConcord synthetic ML-DSA-87 test root';
 const signerName = 'CertConcord synthetic timestamp signer';
-export function newRoot() {
-  const key = generateKeyPairSync('ml-dsa-87');
-  return {key, certificate: certificate({subject: rootName, issuer: rootName, key,
-    issuerKey: key, serial: '01', extensions: [extension('551d13', seq(TRUE)),
+export function newRoot({key = generateKeyPairSync('ml-dsa-87'), subject = rootName,
+  ca = true} = {}) {
+  return {key, certificate: certificate({subject, issuer: subject, key,
+    issuerKey: key, serial: '01', extensions: [extension('551d13', seq(...(ca ? [TRUE] : []))),
       extension('551d0f', der(0x03, hex('0204')))]})};
 }
 export const root = newRoot();
@@ -51,22 +51,25 @@ const signerCertificate = certificate({subject: signerName, issuer: rootName,
 
 const imprint = covered => seq(SHA512, octets(hex(digest('sha512', covered))));
 export const request = covered => seq(int('01'), imprint(covered), POLICY, NONCE, TRUE);
-const attribute = (id, value) => seq(oid(id), der(0x31, value));
+export const signedAttribute = (id, value) => seq(oid(id), der(0x31, value));
 
 // An accuracy other than one second is given as DER in hex; an empty string omits it.
+// form.info and form.attributes change the TSTInfo and the signed attributes before signing.
 const oneSecond = '3003020101';
-export function issue(covered, genTime, serial, accuracyDerHex = oneSecond) {
-  const info = seq(int('01'), POLICY, imprint(covered), int(serial), text(0x18, genTime),
+export function issue(covered, genTime, serial, accuracyDerHex = oneSecond, form = {}) {
+  const plain = seq(int('01'), POLICY, imprint(covered), int(serial), text(0x18, genTime),
     hex(accuracyDerHex), NONCE);
+  const info = form.info?.(plain) ?? plain;
   const issuerSerial = seq(seq(der(0xa4, name(rootName))), int('02'));
-  const attributes = der(0x31, ...[
-    attribute('2a864886f70d010903', TST_INFO),
-    attribute('2a864886f70d010904', octets(hex(digest('sha512', info)))),
-    attribute('2a864886f70d010934', seq(SHA512, der(0xa1, ML_DSA_87.subarray(2)))),
+  const list = [
+    signedAttribute('2a864886f70d010903', TST_INFO),
+    signedAttribute('2a864886f70d010904', octets(hex(digest('sha512', info)))),
+    signedAttribute('2a864886f70d010934', seq(SHA512, der(0xa1, ML_DSA_87.subarray(2)))),
     // ESSCertIDv2 with its default SHA-256, which DER omits.
-    attribute('2a864886f70d010910022f', seq(seq(seq(
+    signedAttribute('2a864886f70d010910022f', seq(seq(seq(
       octets(hex(digest('sha256', signerCertificate))), issuerSerial)))),
-  ].sort(Buffer.compare));
+  ];
+  const attributes = der(0x31, ...(form.attributes?.(list) ?? list).sort(Buffer.compare));
   const signature = sign(null, attributes, signerKey.privateKey);
   const retagged = Buffer.from(attributes);
   retagged[0] = 0xa0;

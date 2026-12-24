@@ -74,6 +74,8 @@ The [first token renewal vector](vectors/first-token-renewal.json) renews the RS
 
 The [timestamp accuracy vector](vectors/timestamp-accuracy.json) fixes how these tokens are compared with a deadline. The latest time is `genTime` plus the accuracy, exact to one microsecond. A token without an accuracy has no latest time, so it does not keep a signature countable unless the relying party has configured an accuracy for that TSA. The configured value does not replace an accuracy that the token states.
 
+The [timestamp token form vector](vectors/timestamp-token-form.json) holds validly signed tokens that the test reader refuses for their form, such as a `genTime` on February 30, a repeated accuracy field, bytes after the signed content and a repeated signed attribute. The reader reads the tokens of this package only and is not a general RFC 3161 verifier.
+
 The [log signature transition vector](vectors/log-signature-transition.json) shows how a stored proof continues when a log changes from Ed25519 to ML-DSA-87. One checkpoint carries both signatures: the Ed25519 policy verifies up to it and the ML-DSA-87 policy from it. The log must sign it before it signs a larger tree.
 
 The [equal-size checkpoint vector](vectors/log-equal-size-checkpoint.json) checks a stored proof against an accepted checkpoint of the same size. The roots must be equal and the consistency path empty. Acceptance does not show that the log has grown; the result gives both sizes, and both timestamps for ML-DSA-87.

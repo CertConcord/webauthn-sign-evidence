@@ -2,6 +2,13 @@
 
 What changed for consumers of this component, by public snapshot, newest first.
 
+## Draft 01, ninth snapshot: form of timestamp tokens
+
+- The draft now states the form that the test reader requires of a timestamp token. A `genTime` that is no real date and time, an hour of 24, a second of 60, a repeated accuracy field, bytes after the signed content and a repeated signed attribute are refused.
+- The renewal rule now names only the end of the TSA certificate validity. The rule for a covered checkpoint names the log key and the whole checkpoint note, which includes the signature.
+- `vectors/timestamp-token-form.json` is new: two tokens that are read, and 22 validly signed tokens and two root certificates that are refused.
+- Exported functions and their results do not change, and no earlier vector changes.
+
 ## Draft 01, eighth snapshot: accuracy of timestamp tokens
 
 - The rule for every deadline comparison is now complete. The latest time of a token is `genTime` plus its accuracy, exact to one microsecond, and it must be before the deadline.

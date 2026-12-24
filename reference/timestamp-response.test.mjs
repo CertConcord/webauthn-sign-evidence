@@ -315,6 +315,27 @@ test('response imprint mutation, invalid status/token pairing and wrong test roo
     assert.notEqual(result.status, 0, name);
     assert.match(result.stdout, /Verification: FAILED/, name);
   }
+  const directory = mkdtempSync(join(tmpdir(), 'webauthn-ts-bitflip-'));
+  try {
+    const [responsePath, tokenPath, rootPath] =
+      ['response.der', 'token.der', 'root.pem'].map(name => join(directory, name));
+    writeFileSync(rootPath, testRoot);
+    for (const [bytes, status, message] of [
+      [response, 0, /CMS Verification successful/],
+      [fromBase64(vector.imprintBitflipResponseDerBase64), 4, /CMS Verification failure/],
+    ]) {
+      writeFileSync(responsePath, bytes);
+      assert.equal(runOpenSsl(['ts', '-reply', '-in', responsePath,
+        '-token_out', '-out', tokenPath]).status, 0);
+      const cms = runOpenSsl(['cms', '-verify', '-binary', '-inform', 'DER', '-in', tokenPath,
+        '-CAfile', rootPath, '-purpose', 'any', '-attime', replayEpoch,
+        '-out', join(directory, 'content.der')]);
+      assert.equal(cms.status, status, cms.stderr);
+      assert.match(cms.stderr, message);
+    }
+  } finally {
+    rmSync(directory, {recursive: true, force: true});
+  }
   const wrongRoot = verifyResponse({response, request,
     root: Buffer.from(vector.otherTestRootPem, 'ascii')});
   assert.notEqual(wrongRoot.status, 0);

@@ -4,10 +4,11 @@ import {readFileSync} from 'node:fs';
 import test from 'node:test';
 import {checkFixedToken, elements, isBefore, latestTime, open}
   from './fixed-timestamp-token.mjs';
-import {restoreSyntheticOuterEvidence} from './outer-evidence.mjs';
+import {freezeSyntheticOuterEvidence, restoreSyntheticOuterEvidence} from './outer-evidence.mjs';
 
 const load = name => JSON.parse(readFileSync(new URL('../vectors/' + name, import.meta.url), 'utf8'));
 const vector = load('first-token-renewal.json');
+const form = load('timestamp-token-form.json');
 const responses = load('optional-jws-response.json');
 const later = load('later-timestamp.json');
 const jwsVector = load('optional-jws.json');
@@ -74,11 +75,13 @@ function contents(bytes) {
 function readRenewal(name) {
   if (name === 'later-timestamp.json') {
     checkRsaToken(base64(later.laterResponseDerBase64), snapshot, rsaRoot);
-    return {postQuantum: false, held: contents(snapshot)};
+    return {postQuantum: false, latest: null, held: contents(snapshot)};
   }
-  const token = vector.tokens[name];
-  const bytes = coveredBytes(token.covered);
-  const latest = latestTime(checkFixedToken(base64(token.tokenDerBase64), bytes, anchor));
+  const late = form.renewals[name];
+  const token = late ?? vector.tokens[name];
+  const bytes = coveredBytes(late ? 'snapshotAndRoot' : token.covered);
+  const latest = latestTime(checkFixedToken(base64(token.tokenDerBase64), bytes,
+    late ? base64(form.trustAnchorDerBase64) : anchor));
   return {postQuantum: true, latest, held: contents(bytes)};
 }
 
@@ -100,11 +103,11 @@ function firstToken(name, deadline = vector.timestampDeadline) {
 }
 
 // The JWS signature needs its own coverage before the earlier tier A deadline,
-// over bytes that also hold its public key. The RSA token is not such coverage.
+// over bytes that also hold its public key. The RSA token gives no time for it.
 function jwsSignature(name, deadline = vector.jwsDeadline) {
   if (name === null) return 'does-not-count';
-  const {postQuantum, latest, held} = readRenewal(name);
-  return postQuantum && isBefore(latest, deadline) &&
+  const {latest, held} = readRenewal(name);
+  return isBefore(latest, deadline) &&
     held.snapshot?.equals(snapshot) && held.jwsKey?.equals(jwsKey) ? 'counts' : 'does-not-count';
 }
 
@@ -171,6 +174,35 @@ test('time alone keeps the renewal from covering the JWS signature', () => {
   const afterRenewal = vector.timestampDeadline;
   assert.equal(jwsSignature('renewalWithJwsKey', afterRenewal), 'counts');
   assert.equal(jwsSignature('renewal', afterRenewal), 'does-not-count');
+});
+
+test('the RSA second token gives no post-quantum time', () => {
+  const {postQuantum, latest} = readRenewal('later-timestamp.json');
+  assert.equal(postQuantum, false);
+  assert.equal(latest, null);
+  assert.equal(firstToken('later-timestamp.json', '2040-01-01T00:00:00Z'), 'renewal-not-post-quantum');
+});
+
+test('a renewal must be earlier than the end of the TSA certificate', () => {
+  assert.equal(new X509Certificate(responses.testLeafPem).validTo, 'Nov 24 01:33:33 2036 GMT');
+  const deadline = '2040-01-01T00:00:00Z';
+  assert.equal(firstToken('beforeCertificateEnd', deadline), 'counts');
+  assert.equal(firstToken('atCertificateEnd', deadline), 'renewal-too-late');
+});
+
+test('a TSA certificate exchanged in the snapshot breaks the renewal, not the RSA token', () => {
+  const outer = restoreSyntheticOuterEvidence(snapshot);
+  const response = base64(responses.essCertIdMismatchResponseDerBase64);
+  const jws = Buffer.from(outer.compactJwsBytes());
+  const {signer} = checkRsaToken(response, jws, rsaRoot);
+  assert.notDeepEqual(signer.raw, new X509Certificate(responses.testLeafPem).raw);
+  const exchanged = freezeSyntheticOuterEvidence(jws, outer.timestampRequestDerBytes())
+    .withTimestampResponse(response).withUnverifiedLogArtifact(outer.unverifiedLogArtifactBytes());
+  const record = JSON.parse(coveredBytes('snapshotAndRoot'));
+  assert.deepEqual(Buffer.from(JSON.stringify(record)), coveredBytes('snapshotAndRoot'));
+  record.outerSnapshotBase64 = Buffer.from(exchanged.serializeBytes()).toString('base64');
+  assert.throws(() => checkFixedToken(base64(vector.tokens.renewal.tokenDerBase64),
+    Buffer.from(JSON.stringify(record)), anchor), /^AssertionError.*: message imprint/);
 });
 
 test('a relying party deadline and a changed covered byte change the result', () => {

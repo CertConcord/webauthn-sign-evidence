@@ -7,6 +7,7 @@ import {restoreSyntheticLogProofArtifact, verifySyntheticTiledLogProof} from './
 
 const load = name => JSON.parse(readFileSync(new URL('../vectors/' + name, import.meta.url), 'utf8'));
 const vector = load('log-checkpoint-coverage.json');
+const form = load('timestamp-token-form.json');
 const log = load('log-proof.json');
 const policy = load('log-test-policy.json');
 const jws = Buffer.from(load('optional-jws.json').compactAscii, 'ascii');
@@ -48,16 +49,17 @@ function contents(bytes) {
 
 // Example caller. Each listed signature needs its own coverage: a token created
 // before the deadline whose covered bytes hold the log key and the whole
-// checkpoint that the verifier read.
-function counts({signature, noteSha256}, tokens, deadline = vector.classicalDeadline) {
+// checkpoint that the verifier read. The whole checkpoint includes the signature.
+function counts({noteSha256}, tokens, deadline = vector.classicalDeadline) {
   return tokens.some(name => {
-    const token = vector.tokens[name];
-    const bytes = coveredBytes(token.covered);
-    const latest = latestTime(checkFixedToken(base64(token.tokenDerBase64), bytes, anchor));
+    const changed = name === 'changedSignatureLine';
+    const token = changed ? form.changedSignatureLine : vector.tokens[name];
+    const bytes = changed ? base64(form.covered[name].bytesBase64) : coveredBytes(token.covered);
+    const latest = latestTime(checkFixedToken(base64(token.tokenDerBase64), bytes,
+      changed ? base64(form.trustAnchorDerBase64) : anchor));
     const {publicKeyRawHex, notes} = contents(bytes);
     return isBefore(latest, deadline) && publicKeyRawHex === policy.publicKeyRawHex &&
-      notes.some(note => digest('sha256', note) === noteSha256 &&
-        signatureHashes(note).includes(signature.signatureHash));
+      notes.some(note => digest('sha256', note) === noteSha256);
   });
 }
 
@@ -115,6 +117,17 @@ test('the cases that do not count hold what their names say', () => {
   assert.deepEqual(signatureHashes(changed), signatureHashes(signed));
   const [other] = contents(coveredBytes('otherSignedCheckpoint')).notes;
   assert.notDeepEqual(signatureHashes(other), signatureHashes(signed));
+});
+
+test('a checkpoint with a changed signature line does not cover the listed signature', () => {
+  const [previous, changed] = contents(base64(form.covered.changedSignatureLine.bytesBase64)).notes;
+  const signed = base64(log.proof.checkpointNoteBase64);
+  const text = note => note.subarray(0, note.lastIndexOf('\n\n'));
+  assert.deepEqual(previous, base64(policy.previousCheckpointBase64));
+  assert.deepEqual(text(changed), text(signed));
+  assert.notDeepEqual(signatureHashes(changed), signatureHashes(signed));
+  assert.equal(counts(verified.previous, ['changedSignatureLine']), true);
+  assert.equal(counts(verified.current, ['changedSignatureLine']), false);
 });
 
 test('a changed covered byte breaks the message imprint', () => {

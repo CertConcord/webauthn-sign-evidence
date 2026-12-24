@@ -1,10 +1,10 @@
-// Shared by the timestamp coverage tests only; no reference module imports it.
+// Shared by the tests that read ML-DSA-87 timestamp tokens; no reference module imports it.
 import assert from 'node:assert/strict';
 import {X509Certificate, createHash, verify} from 'node:crypto';
 
 const digest = (algorithm, value) => createHash(algorithm).update(value).digest('hex');
 
-// Strict DER for the fixed tokens: definite minimal lengths, no trailing bytes.
+// Splits DER with definite, minimal lengths. The caller checks the number of elements.
 export function elements(bytes) {
   const result = [];
   for (let rest = bytes; rest.length !== 0;) {
@@ -35,14 +35,17 @@ const ML_DSA_87 = '300b0609608648016503040313';
 const TST_INFO = '060b2a864886f70d0109100104';
 const rawHex = node => node.raw.toString('hex');
 
-// RFC 3161 section 2.4.2: a fraction must not end in zero. A part below one
+// RFC 3161 section 2.4.2: a fraction must not end in zero, and midnight is 000000 of
+// the next day. Date.parse moves an hour of 24 and a day such as February 30 forward, so
+// the result must give the same text again. A second of 60 is refused. A part below one
 // microsecond is rounded up, so the result is never earlier than the stated time.
 function timeMicros(text) {
   const parts = /^(\d{4})(\d\d)(\d\d)(\d\d)(\d\d)(\d\d)(?:\.(\d*[1-9]))?Z$/.exec(text);
   assert(parts, 'genTime');
   const [, year, month, day, hour, minute, second, fraction = ''] = parts;
   const whole = Date.parse(`${year}-${month}-${day}T${hour}:${minute}:${second}Z`);
-  assert(Number.isSafeInteger(whole), 'genTime');
+  assert(Number.isSafeInteger(whole) && new Date(whole).toISOString() ===
+    `${year}-${month}-${day}T${hour}:${minute}:${second}.000Z`, 'genTime');
   return BigInt(whole) * 1000n + BigInt(fraction.slice(0, 6).padEnd(6, '0')) +
     (fraction.length > 6 ? 1n : 0n);
 }
@@ -56,7 +59,8 @@ function integer(node) {
 }
 
 // Accuracy ::= SEQUENCE {seconds INTEGER, millis [0] (1..999), micros [1] (1..999)}, each
-// optional. An absent field is zero. RFC 3161 gives no range for the seconds.
+// optional, once and in this order. An absent field is zero. RFC 3161 gives no range for
+// the seconds.
 function statedAccuracy(node) {
   let previous = -1;
   let total = 0n;
@@ -83,8 +87,10 @@ export function latestTime({genTimeMicros, accuracyMicros}, policyAccuracyMicros
 export const isBefore = (latest, deadline) =>
   latest !== null && latest < BigInt(Date.parse(deadline)) * 1000n;
 
-// Checks these fixed synthetic tokens only. It is not a general RFC 3161
-// verifier: requests, policy, certificate identifiers and purposes are not read.
+// Reads the synthetic tokens of this package for its tests. It is not a general RFC 3161
+// verifier. It does not read requests, policies, version or serial numbers, the nonce
+// value, certificate identifiers, validity periods or purposes, and it does not check the
+// order of the signed attributes.
 export function checkFixedToken(token, coveredBytes, anchorBytes) {
   const [contentInfo, ...trailing] = elements(token);
   assert.equal(trailing.length, 0, 'trailing token bytes');
@@ -105,14 +111,16 @@ export function checkFixedToken(token, coveredBytes, anchorBytes) {
 
   const signer = new X509Certificate(certificateNode.raw);
   const root = new X509Certificate(anchorBytes);
-  assert.equal(root.publicKey.asymmetricKeyType, 'ml-dsa-87');
-  assert.equal(signer.publicKey.asymmetricKeyType, 'ml-dsa-87');
+  assert.equal(root.publicKey.asymmetricKeyType, 'ml-dsa-87', 'root key');
+  assert.equal(signer.publicKey.asymmetricKeyType, 'ml-dsa-87', 'signer key');
   assert(root.ca && signer.checkIssued(root) && signer.verify(root.publicKey), 'certificate chain');
 
-  const attributes = new Map(elements(signedAttributes.content).map(node => {
+  const attributeNodes = elements(signedAttributes.content);
+  const attributes = new Map(attributeNodes.map(node => {
     const [type, values] = open(node, 0x06, 0x31);
     return [rawHex(type), values.content];
   }));
+  assert.equal(attributes.size, attributeNodes.length, 'repeated attribute');
   assert.equal(attributes.get('06092a864886f70d010903')?.toString('hex'), TST_INFO,
     'content-type attribute');
   assert.equal(attributes.get('06092a864886f70d010904')?.toString('hex'),
@@ -122,7 +130,7 @@ export function checkFixedToken(token, coveredBytes, anchorBytes) {
   signedBytes[0] = 0x31;
   assert(verify(null, signedBytes, signer.publicKey, signature.content), 'CMS signature');
 
-  const [tstInfo] = elements(info);
+  const [tstInfo] = open({content: info}, 0x30);
   const fields = elements(tstInfo.content);
   const hasAccuracy = fields[5]?.tag === 0x30;
   assert.deepEqual(fields.map(item => item.tag),
@@ -130,7 +138,8 @@ export function checkFixedToken(token, coveredBytes, anchorBytes) {
   const [, , messageImprint, , genTime, accuracy] = fields;
   assert.equal(rawHex(messageImprint), '304f' + SHA512 + '0440' + digest('sha512', coveredBytes),
     'message imprint');
-  const text = genTime.content.toString('ascii');
+  // Node's ascii decoder clears the high bit of each byte; latin1 keeps it.
+  const text = genTime.content.toString('latin1');
   return {genTime: text, genTimeMicros: timeMicros(text),
     accuracyMicros: hasAccuracy ? statedAccuracy(accuracy) : null};
 }

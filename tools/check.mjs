@@ -76,6 +76,16 @@ for (const {token} of [...accuracy.cases, ...accuracy.refused]) {
   assert(Object.hasOwn(accuracy.covered, token.covered));
   assert.match(token.tokenDerBase64, /^[A-Za-z0-9+/]+={0,2}$/);
 }
+const tokenForm = json('vectors/timestamp-token-form.json');
+assert.equal(tokenForm.issuedByTsa, false);
+assert.equal(tokenForm.genTimeIsSynthetic, true);
+assert.deepEqual([tokenForm.read, tokenForm.refused, tokenForm.refusedAnchors].map(list =>
+  new Set(list.map(item => item.id)).size), [2, 22, 2]);
+for (const token of [...tokenForm.read, ...tokenForm.refused].map(item => item.token)
+  .concat(Object.values(tokenForm.renewals), tokenForm.changedSignatureLine)) {
+  assert(Object.hasOwn(tokenForm.covered, token.covered));
+  assert.match(token.tokenDerBase64, /^[A-Za-z0-9+/]+={0,2}$/);
+}
 const transition = json('vectors/log-signature-transition.json');
 assert.equal(transition.privateKeysPublic, true);
 assert.equal(new Set(transition.cases.map(item => item.id)).size, 8);
