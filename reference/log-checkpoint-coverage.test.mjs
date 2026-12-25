@@ -2,12 +2,18 @@ import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
 import {readFileSync} from 'node:fs';
 import test from 'node:test';
-import {checkFixedToken, isBefore, latestTime} from './fixed-timestamp-token.mjs';
+import {readCheckpointRecord} from './covered-record.mjs';
+import {checkFixedToken, isBefore, latestTime, withinValidity} from './fixed-timestamp-token.mjs';
 import {restoreSyntheticLogProofArtifact, verifySyntheticTiledLogProof} from './log-proof.mjs';
+import {chainInput, revocationInput, tokenChain} from './token-chain.mjs';
 
 const load = name => JSON.parse(readFileSync(new URL('../vectors/' + name, import.meta.url), 'utf8'));
 const vector = load('log-checkpoint-coverage.json');
 const form = load('timestamp-token-form.json');
+const timed = load('classical-evidence-at-a-validation-time.json');
+const revoked = load('timestamp-certificate-revoked.json');
+const recordForm = load('covered-record-form.json');
+const validity = load('timestamp-certificate-validity.json');
 const log = load('log-proof.json');
 const policy = load('log-test-policy.json');
 const jws = Buffer.from(load('optional-jws.json').compactAscii, 'ascii');
@@ -36,32 +42,76 @@ function signatureHashes(note) {
 
 // Reads the log key and complete checkpoints from covered bytes; other bytes hold neither.
 function contents(bytes) {
-  let value;
-  try {
-    value = JSON.parse(bytes.toString('utf8'));
-  } catch {
-    return {notes: []};
-  }
-  if (value.format === 'synthetic-log-checkpoint-record-v1')
-    return {publicKeyRawHex: value.publicKeyRawHex, notes: value.checkpointNotesBase64.map(base64)};
-  return {notes: [Buffer.from(restoreSyntheticLogProofArtifact(bytes).checkpointNoteBytes)]};
+  for (const reader of [readCheckpointRecord, value =>
+    ({notes: [Buffer.from(restoreSyntheticLogProofArtifact(value).checkpointNoteBytes)]})])
+    try {
+      return reader(bytes);
+    } catch {
+      // The bytes do not have this form.
+    }
+  return {notes: []};
+}
+
+// The token, its covered bytes and its root. Some tokens come from other vectors.
+function named(name) {
+  if (name === 'changedSignatureLine') return {token: form.changedSignatureLine,
+    bytes: base64(form.covered[name].bytesBase64), root: base64(form.trustAnchorDerBase64)};
+  const formed = recordForm.checkpoints.find(({id}) => id === name);
+  if (formed) return {token: formed.token, bytes: base64(formed.recordBase64),
+    root: base64(recordForm.trustAnchorDerBase64)};
+  const other = validity.otherTokens.find(({id}) => id === name);
+  const token = other?.token ?? vector.tokens[name];
+  return {token, bytes: coveredBytes(token.covered),
+    root: other ? base64(validity.certificates[other.certificates].rootDerBase64) : anchor};
 }
 
 // Example caller. Each listed signature needs its own coverage: a token created
-// before the deadline whose covered bytes hold the log key and the whole
-// checkpoint that the verifier read. The whole checkpoint includes the signature.
+// before the deadline and in the validity period of its certificates, whose covered
+// bytes hold the log key and the whole checkpoint that the verifier read. The whole
+// checkpoint includes the signature.
 function counts({noteSha256}, tokens, deadline = vector.classicalDeadline) {
   return tokens.some(name => {
-    const changed = name === 'changedSignatureLine';
-    const token = changed ? form.changedSignatureLine : vector.tokens[name];
-    const bytes = changed ? base64(form.covered[name].bytesBase64) : coveredBytes(token.covered);
-    const latest = latestTime(checkFixedToken(base64(token.tokenDerBase64), bytes,
-      changed ? base64(form.trustAnchorDerBase64) : anchor));
+    const {token, bytes, root} = named(name);
+    const time = checkFixedToken(base64(token.tokenDerBase64), bytes, root);
     const {publicKeyRawHex, notes} = contents(bytes);
-    return isBefore(latest, deadline) && publicKeyRawHex === policy.publicKeyRawHex &&
+    return isBefore(latestTime(time), deadline) && withinValidity(time) &&
+      publicKeyRawHex === policy.publicKeyRawHex &&
       notes.some(note => digest('sha256', note) === noteSha256);
   });
 }
+
+// Example caller with a validation time, for one listed signature and the chain of tokens
+// that the caller gives for it. The two signatures can have the same chain or one each.
+function countsAt({noteSha256}, evidence, validationTime) {
+  if (evidence === undefined) return 'no-coverage';
+  let held;
+  try {
+    held = readCheckpointRecord(evidence.record);
+  } catch {
+    return 'checkpoint-record';
+  }
+  if (held.publicKeyRawHex !== policy.publicKeyRawHex) return 'log-key-not-covered';
+  if (!held.notes.some(note => digest('sha256', note) === noteSha256)) return 'checkpoint-not-covered';
+  return tokenChain({...evidence, deadline: timed.checkpointDeadline, validationTime}).result;
+}
+
+test('each checkpoint signature counts at a validation time through its own chain', async context => {
+  const named = Object.fromEntries(Object.keys(vector.covered).map(name => [name, coveredBytes(name)]));
+  assert.equal(timed.checkpointDeadline, vector.classicalDeadline);
+  for (const {id, validationTime, expected, ...evidence} of timed.checkpoints)
+    await context.test(id, () => assert.deepEqual(
+      Object.fromEntries(['previous', 'current'].map(name => [name,
+        countsAt(verified[name], chainInput(timed, evidence[name], named), validationTime)])), expected));
+});
+
+test('a revoked certificate decides only on the checkpoint signature of its chain', async context => {
+  const named = Object.fromEntries(Object.keys(vector.covered).map(name => [name, coveredBytes(name)]));
+  for (const {id, validationTime, expected, revocations, ...evidence} of revoked.checkpoints)
+    await context.test(id, () => assert.deepEqual(
+      Object.fromEntries(['previous', 'current'].map(name => [name, countsAt(verified[name],
+        {...chainInput(revoked, evidence[name], named), revocations: revocationInput(revoked, revocations)},
+        validationTime)])), expected));
+});
 
 test('the result lists the previous checkpoint signature before the current one', () => {
   assert.equal(result.classicalSignatures.length, 2);
@@ -128,6 +178,23 @@ test('a checkpoint with a changed signature line does not cover the listed signa
   assert.notDeepEqual(signatureHashes(changed), signatureHashes(signed));
   assert.equal(counts(verified.previous, ['changedSignatureLine']), true);
   assert.equal(counts(verified.current, ['changedSignatureLine']), false);
+});
+
+test('a token dated before its certificate covers no checkpoint', () => {
+  const {token} = named('checkpoints-from-the-deadline');
+  assert.deepEqual([token.covered, token.genTime],
+    [vector.tokens.bothBefore.covered, vector.tokens.bothBefore.genTime]);
+  assert.equal(counts(verified.previous, ['checkpoints-from-the-deadline']), false);
+  assert.equal(counts(verified.current, ['checkpoints-from-the-deadline']), false);
+});
+
+test('only a record that all JSON parsers read alike covers the checkpoints', async context => {
+  for (const {id, expected} of recordForm.checkpoints)
+    await context.test(id, () => {
+      const covers = expected === 'covers';
+      assert.deepEqual([verified.previous, verified.current].map(item => counts(item, [id])),
+        [covers, covers]);
+    });
 });
 
 test('a changed covered byte breaks the message imprint', () => {

@@ -1,0 +1,88 @@
+import assert from 'node:assert/strict';
+import {createHash} from 'node:crypto';
+import {readFileSync} from 'node:fs';
+import test from 'node:test';
+import {readCoveredRecord, readLogTimeRecord, readOperationRecord} from './covered-record.mjs';
+import {inspectSyntheticOperation} from './evidence.mjs';
+import {checkFixedToken} from './fixed-timestamp-token.mjs';
+import {afterKeyEnd, evidenceBytes, keyEnd} from './log-key-end.mjs';
+import {chainInput, revocationInput, tokenChain} from './token-chain.mjs';
+
+const read = name => readFileSync(new URL('../vectors/' + name, import.meta.url));
+const vector = JSON.parse(read('timestamp-token-chain.json'));
+const revoked = JSON.parse(read('timestamp-certificate-revoked.json'));
+const operation = read('operation-evidence.json');
+const base64 = value => Buffer.from(value, 'base64');
+const sha256 = bytes => createHash('sha256').update(bytes).digest('hex');
+const root = name => base64(vector.rootsDerBase64[name]);
+// The operation record is not a member of recordsBase64.
+const recordBytes = name => name === 'operation' ? operation : base64(vector.recordsBase64[name]);
+const tokenBytes = name => base64(vector.tokens[name].tokenDerBase64);
+
+const chainResult = input => tokenChain(input).result;
+const inputOf = item => ({record: operation, lastRoot: root(item.root),
+  chain: item.chain.map(link => ({token: tokenBytes(link.token),
+    ...(link.record && {record: recordBytes(link.record)})})),
+  trusted: item.trusted.map(root), deadline: vector.classicalDeadline,
+  validationTime: item.validationTime});
+
+test('a chain of timestamp tokens gives the recorded result at its validation time', async context => {
+  for (const item of vector.cases)
+    await context.test(item.id, () => assert.equal(chainResult(inputOf(item)), item.expected));
+});
+
+test('a revoked certificate decides on the tokens under it or under its key', async context => {
+  assert.equal(revoked.operationDeadline, vector.classicalDeadline);
+  for (const {id, validationTime, evidence, revocations, expected} of revoked.chains)
+    await context.test(id, () => assert.equal(chainResult({validationTime,
+      ...chainInput(revoked, evidence, {operation}), deadline: revoked.operationDeadline,
+      revocations: revocationInput(revoked, revocations)}), expected));
+});
+
+test('the vector of revoked certificates states synthetic times and the hash of each token', () => {
+  assert.deepEqual([revoked.issuedByTsa, revoked.timesAreSynthetic], [false, true]);
+  for (const item of Object.values(revoked.tokens))
+    assert.equal(createHash('sha256').update(item.tokenDerBase64, 'base64').digest('hex'), item.tokenDerSha256);
+});
+
+test('a revoked certificate also decides on the time of a log checkpoint after its key ended', () => {
+  const item = keyEnd.cases.find(({id}) => id === 'checkpoint-covered');
+  const evidence = evidenceBytes(item.evidence);
+  const {notes: [note], publicKeyRawHex} = readLogTimeRecord(evidence.record);
+  const {signer} = checkFixedToken(evidence.chain[0].token, evidence.record, evidence.lastRoot);
+  const decide = revocations => afterKeyEnd({note, time: 0n, publicKeyRawHex},
+    item.timeSource.trustedUntil, item.validationTime, {...evidence, revocations});
+  assert.deepEqual(decide(undefined), ['counts']);
+  assert.deepEqual(decide([{certificate: signer.raw, revokedAt: '2027-07-01T00:00:00Z', reason: 1}]),
+    ['token-chain', 'not-renewed-before-revocation']);
+});
+
+test('the first token covers the record with the listed signature', () => {
+  const [listed, ...others] = inspectSyntheticOperation(readCoveredRecord(operation),
+    {requireAttestation: false, requireUserPresence: false, requireUserVerification: false,
+      requireAssociatedWebAuthnResult: false}).classicalSignatures;
+  assert.equal(others.length, 0);
+  assert.equal(sha256(readOperationRecord(operation).signature), listed.signatureHash);
+});
+
+test('the chain vector states synthetic times and the hash of each token', () => {
+  assert.equal(vector.issuedByTsa, false);
+  assert.equal(vector.timesAreSynthetic, true);
+  for (const [name, item] of Object.entries(vector.tokens))
+    assert.equal(sha256(tokenBytes(name)), item.tokenDerSha256, name);
+});
+
+test('a changed byte in any part of a chain breaks it', () => {
+  const input = inputOf(vector.cases.find(({id}) => id === 'three-tokens'));
+  assert.equal(chainResult(input), 'counts');
+  const changed = bytes => {
+    const copy = Buffer.from(bytes);
+    copy[copy.length >> 1] ^= 1;
+    return copy;
+  };
+  assert.notEqual(chainResult({...input, record: changed(operation)}), 'counts');
+  for (const index of input.chain.keys())
+    for (const part of Object.keys(input.chain[index]))
+      assert.notEqual(chainResult({...input, chain: input.chain.map((link, place) =>
+        place === index ? {...link, [part]: changed(link[part])} : link)}), 'counts', `${index} ${part}`);
+});

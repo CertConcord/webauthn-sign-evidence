@@ -221,6 +221,15 @@ test('retained bytes are copied and evidence order is explicit', () => {
   assert.throws(() => withLog.withUnverifiedLogArtifact(logArtifact), /already retained/);
 });
 
+test('a stored log artifact requires a stored response', () => {
+  const value = JSON.parse(withLog.serializeBytes().toString('utf8'));
+  const stored = change => Buffer.from(JSON.stringify({...value, ...change}), 'utf8');
+  assert.throws(() => restoreSyntheticOuterEvidence(stored({timestampResponseDerBase64: null})),
+    /Log artifact requires retained timestamp response/);
+  const neither = {timestampResponseDerBase64: null, unverifiedLogArtifactBase64: null};
+  assert.equal(restoreSyntheticOuterEvidence(stored(neither)).unverifiedLogArtifactBytes(), null);
+});
+
 test('returned byte fields have independent backing storage', () => {
   const copiedArtifact = withLog.compactJwsBytes();
   const copiedRequest = withLog.timestampRequestDerBytes();

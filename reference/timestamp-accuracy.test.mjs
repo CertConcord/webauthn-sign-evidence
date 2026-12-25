@@ -3,12 +3,13 @@ import {X509Certificate, createHash} from 'node:crypto';
 import {readFileSync} from 'node:fs';
 import test from 'node:test';
 import {inspectSyntheticOperation} from './evidence.mjs';
-import {checkFixedToken, isBefore, latestTime} from './fixed-timestamp-token.mjs';
+import {checkFixedToken, isBefore, latestTime, withinValidity} from './fixed-timestamp-token.mjs';
 
 const read = name => readFileSync(new URL('../vectors/' + name, import.meta.url));
 const load = name => JSON.parse(read(name));
 const vector = load('timestamp-accuracy.json');
 const renewal = load('first-token-renewal.json');
+const validity = load('timestamp-certificate-validity.json');
 const base64 = value => Buffer.from(value, 'base64');
 const digest = (algorithm, value) => createHash(algorithm).update(value).digest('hex');
 const anchor = base64(vector.trustAnchorDerBase64);
@@ -16,12 +17,17 @@ const covered = {
   operation: read('operation-evidence.json'),
   renewalRecord: base64(renewal.covered.snapshotAndRoot.bytesBase64),
 };
-const times = token => checkFixedToken(base64(token.tokenDerBase64), covered[token.covered], anchor);
+const times = (token, root = anchor) =>
+  checkFixedToken(base64(token.tokenDerBase64), covered[token.covered], root);
 const byId = id => vector.cases.find(item => item.id === id);
 
 // Example caller: the policy accuracy comes from its own configuration for this TSA.
-function result({token, policyAccuracyMicros}, deadline = vector.covered[token.covered].deadline) {
-  return isBefore(latestTime(times(token), policyAccuracyMicros), deadline) ? 'before' : 'not-before';
+// A token from outside the validity period of its certificates gives no time.
+function result({token, policyAccuracyMicros}, deadline = vector.covered[token.covered].deadline,
+  root = anchor) {
+  const time = times(token, root);
+  if (!withinValidity(time, policyAccuracyMicros)) return 'not-before';
+  return isBefore(latestTime(time, policyAccuracyMicros), deadline) ? 'before' : 'not-before';
 }
 
 test('the vector pins the covered bytes, the tokens and the deadlines of the other vectors', () => {
@@ -60,6 +66,12 @@ test('a token without accuracy has no latest time, however late the deadline is'
   }
   // An empty accuracy field is present, so each absent part of it is zero.
   assert.equal(times(byId('empty-accuracy').token).accuracyMicros, 0n);
+});
+
+test('a token dated before its certificate gives no time', () => {
+  const item = validity.cases.find(({id}) => id === 'certificate-from-the-deadline');
+  const root = base64(validity.certificates[item.certificates].rootDerBase64);
+  assert.equal(result(item, vector.covered.operation.deadline, root), 'not-before');
 });
 
 test('without an accuracy in its token, the covered classical signature does not count', () => {

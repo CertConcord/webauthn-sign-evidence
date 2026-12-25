@@ -97,6 +97,13 @@ test('second transaction stays outside its target and binary record round trips'
   assert.equal(verifyLater(restored).status, 0);
 });
 
+test('the fingerprints name each retained part, and null for a missing one', () => {
+  assert.deepEqual(target.fingerprints(), {targetSnapshotSha256: vector.frozenOuterSnapshotSha256,
+    laterRequestDerSha256: null, laterResponseDerSha256: null});
+  assert.deepEqual(complete.fingerprints(), {targetSnapshotSha256: vector.frozenOuterSnapshotSha256,
+    laterRequestDerSha256: sha256(laterRequest), laterResponseDerSha256: sha256(laterResponse)});
+});
+
 test('outer JSON reserialization changes only the second byte target', () => {
   const fields = JSON.parse(snapshot.toString('utf8'));
   const reordered = Buffer.from(JSON.stringify({

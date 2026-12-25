@@ -178,10 +178,12 @@ test('the policy time is required and the skew must be a nonnegative integer', (
   for (const at of [undefined, -1, 1.5, '1796000000', 2 ** 53])
     assert.throws(() => verifySyntheticTiledLogProof(jws, proof(), policy({at})),
       /requires a nonnegative integer time/);
-  for (const maxFutureSkew of [-1, 0.5, '30', null])
+  for (const maxFutureSkew of [-1, 0.5, '30', null, 2 ** 53])
     assert.throws(() => verifySyntheticTiledLogProof(jws, proof(), policy({maxFutureSkew})),
       /future skew must be a nonnegative integer/);
   assert.equal(verifySyntheticTiledLogProof(jws, proof(), policy({maxFutureSkew: 0}))
+    .currentSize, 5);
+  assert.equal(verifySyntheticTiledLogProof(jws, proof(), policy({at: Number.MAX_SAFE_INTEGER}))
     .currentSize, 5);
 });
 

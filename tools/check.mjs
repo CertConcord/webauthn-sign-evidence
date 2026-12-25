@@ -86,6 +86,59 @@ for (const token of [...tokenForm.read, ...tokenForm.refused].map(item => item.t
   assert(Object.hasOwn(tokenForm.covered, token.covered));
   assert.match(token.tokenDerBase64, /^[A-Za-z0-9+/]+={0,2}$/);
 }
+const tokenFields = json('vectors/timestamp-token-fields.json');
+assert.equal(tokenFields.issuedByTsa, false);
+assert.equal(tokenFields.genTimeIsSynthetic, true);
+assert.equal(new Set(tokenFields.tokens.map(item => item.id)).size, 14);
+assert.deepEqual(tokenFields.tokens.filter(item => item.result !== 'refused').map(item => item.id),
+  ['control']);
+for (const {rule} of tokenFields.tokens.slice(1)) assert(Object.hasOwn(tokenFields.rules, rule));
+const tokenValidity = json('vectors/timestamp-certificate-validity.json');
+assert.equal(tokenValidity.issuedByTsa, false);
+assert.equal(tokenValidity.genTimeIsSynthetic, true);
+const validityTokens = [...tokenValidity.cases, ...tokenValidity.otherTokens];
+assert.equal(new Set(validityTokens.map(item => item.id)).size, 25);
+assert.deepEqual([...new Set(validityTokens.map(item => item.certificates))].sort(),
+  Object.keys(tokenValidity.certificates).sort());
+for (const {token} of validityTokens) {
+  assert(Object.hasOwn(tokenValidity.covered, token.covered));
+  assert.match(token.tokenDerBase64, /^[A-Za-z0-9+/]+={0,2}$/);
+}
+const tokenChain = json('vectors/timestamp-token-chain.json');
+assert.equal(tokenChain.issuedByTsa, false);
+assert.equal(tokenChain.timesAreSynthetic, true);
+assert.equal(new Set(tokenChain.cases.map(item => item.id)).size, 43);
+assert.deepEqual([...new Set(tokenChain.cases.map(item => item.expected))].sort(),
+  ['counts', ...Object.keys(tokenChain.rules)].sort());
+const recordForm = json('vectors/covered-record-form.json');
+assert.equal(recordForm.issuedByTsa, false);
+assert.equal(recordForm.genTimeIsSynthetic, true);
+const formedRecords = [recordForm.operation, recordForm.renewal, recordForm.checkpoints];
+assert.deepEqual(formedRecords.map(list => new Set(list.map(item => item.id)).size), [24, 10, 7]);
+assert.deepEqual([...new Set(formedRecords.flat().flatMap(item => item.rule ?? []))].sort(),
+  Object.keys(recordForm.rules).sort());
+for (const {expected, rule} of formedRecords.flat())
+  assert.equal(expected, rule ? 'covers-nothing' : 'covers');
+const inputForm = json('vectors/input-form-rejections.json');
+assert.equal(inputForm.privateKeysPublic, true);
+const inputGroups = Object.values(inputForm).filter(Array.isArray);
+for (const group of inputGroups)
+  assert.equal(new Set(group.map(item => item.id)).size, group.length);
+assert.deepEqual(['accepted', 'refused'].map(result =>
+  inputGroups.flat().filter(item => item.result === result).length), [32, 173]);
+assert.deepEqual([...new Set(inputGroups.flat().flatMap(item => item.rule ?? []))].sort(),
+  Object.keys(inputForm.rules).sort());
+const inputLimits = json('vectors/accepted-input-limits.json');
+assert.deepEqual([inputLimits.privateKeysPublic, inputLimits.issuedByTsa, inputLimits.genTimeIsSynthetic],
+  [true, false, true]);
+const limitGroups = Object.values(inputLimits).filter(list => Array.isArray(list) && list[0].result);
+for (const group of limitGroups)
+  assert.equal(new Set(group.map(item => item.id)).size, group.length);
+assert.deepEqual(['accepted', 'refused'].map(result =>
+  limitGroups.flat().filter(item => item.result === result).length), [52, 16]);
+assert.equal(limitGroups.flat().filter(item => item.ninthSnapshot).length, 2);
+assert.deepEqual([...new Set(limitGroups.flat().flatMap(item => item.rule ?? []))].sort(),
+  Object.keys(inputLimits.rules).sort());
 const transition = json('vectors/log-signature-transition.json');
 assert.equal(transition.privateKeysPublic, true);
 assert.equal(new Set(transition.cases.map(item => item.id)).size, 8);
@@ -111,6 +164,61 @@ assert.equal(olderProof.privateKeysPublic, true);
 assert.equal(new Set([...olderProof.accepted, ...olderProof.rejected].map(item => item.id)).size, 21);
 for (const item of [...olderProof.accepted, ...olderProof.rejected])
   assert(Object.hasOwn(olderProof.paths, item.path), item.id);
+const keyChange = json('vectors/log-key-change.json');
+assert.equal(keyChange.privateKeysPublic, true);
+assert.equal(new Set(keyChange.cases.map(item => item.id)).size, 17);
+assert.equal(keyChange.cases.filter(item => item.expected.change.result === 'accept').length, 7);
+assert.deepEqual([...new Set(keyChange.cases.flatMap(({oldKey, newKey}) =>
+  [oldKey.from, oldKey.to, newKey.from, newKey.to]))].sort(), Object.keys(keyChange.notes).sort());
+const logTime = json('vectors/log-time-coverage.json');
+assert.deepEqual([logTime.privateKeysPublic, logTime.timesAreSynthetic], [true, true]);
+assert.equal(new Set([...logTime.cases, ...logTime.entries].map(item => item.id)).size, 24);
+assert.equal(logTime.cases.filter(item => item.expected === 'counts').length, 3);
+for (const {covered} of Object.values(logTime.proofs)) assert(Object.hasOwn(logTime.covered, covered));
+const keyEnd = json('vectors/log-time-after-key-end.json');
+assert.deepEqual([keyEnd.issuedByTsa, keyEnd.timesAreSynthetic], [false, true]);
+assert.deepEqual([keyEnd.cases, keyEnd.stored].map(list => new Set(list.map(item => item.id)).size), [40, 8]);
+assert.equal(keyEnd.cases.filter(item => item.expected === 'counts').length, 12);
+for (const rule of Object.keys(keyEnd.rules))
+  assert(keyEnd.cases.some(item => item.expected === rule));
+const revokedTokens = json('vectors/timestamp-certificate-revoked.json');
+assert.deepEqual([revokedTokens.issuedByTsa, revokedTokens.timesAreSynthetic], [false, true]);
+assert.deepEqual([revokedTokens.chains, revokedTokens.firstToken, revokedTokens.checkpoints]
+  .map(list => new Set(list.map(item => item.id)).size), [79, 23, 3]);
+for (const rule of Object.keys(revokedTokens.rules))
+  assert(revokedTokens.chains.some(item => item.expected === rule));
+const signerCertificate = json('vectors/timestamp-signer-certificate.json');
+assert.deepEqual([signerCertificate.issuedByTsa, signerCertificate.timesAreSynthetic], [false, true]);
+assert.deepEqual([signerCertificate.cases, signerCertificate.chains]
+  .map(list => new Set(list.map(item => item.id)).size), [62, 16]);
+for (const rule of Object.keys(signerCertificate.rules))
+  assert(signerCertificate.cases.some(item => item.expected === rule));
+const purpose = json('vectors/timestamp-certificate-purpose.json');
+assert.deepEqual([purpose.issuedByTsa, purpose.timesAreSynthetic], [false, true]);
+assert.deepEqual([purpose.forms, purpose.cases, purpose.chains, purpose.rsa]
+  .map(list => new Set(list.map(item => item.id)).size), [93, 11, 6, 28]);
+for (const rule of Object.keys(purpose.rules))
+  for (const list of [purpose.forms, purpose.cases])
+    assert(list.some(item => item.expected === rule));
+const certificateForm = json('vectors/timestamp-certificate-form.json');
+assert.deepEqual([certificateForm.issuedByTsa, certificateForm.timesAreSynthetic], [false, true]);
+assert.deepEqual([certificateForm.roots, certificateForm.cases]
+  .map(list => new Set(list.map(item => item.id)).size), [196, 11]);
+for (const rule of Object.keys(certificateForm.rules))
+  assert([...certificateForm.roots, ...certificateForm.cases].some(item => item.expected === rule));
+const timed = json('vectors/classical-evidence-at-a-validation-time.json');
+assert.deepEqual([timed.issuedByTsa, timed.timesAreSynthetic], [false, true]);
+assert.deepEqual([timed.firstToken, timed.checkpoints].map(list => new Set(list.map(item => item.id)).size), [26, 20]);
+const timedResults = new Set([...timed.firstToken.map(item => item.expected),
+  ...timed.checkpoints.flatMap(item => Object.values(item.expected))]);
+for (const rule of Object.keys(timed.rules)) assert(timedResults.has(rule));
+const recordOlder = json('vectors/log-record-older.json');
+assert.deepEqual([recordOlder.privateKeysPublic, recordOlder.timesAreSynthetic], [true, true]);
+const recordCases = [...recordOlder.older, ...recordOlder.changes];
+assert.equal(new Set(recordCases.map(item => item.id)).size, 30);
+assert.deepEqual([...new Set(recordCases.flatMap(({oldKey, newKey}) =>
+  [oldKey, newKey ?? oldKey].flatMap(({from, to}) => [from, to])))].sort(),
+Object.keys(recordOlder.notes).sort());
 const argsFraming = json('vectors/source-v6-args-framing.json');
 assert.equal(argsFraming.source.citedCoseIndividual01Sha256,
   relatedIetfDrafts[0].sha256);
