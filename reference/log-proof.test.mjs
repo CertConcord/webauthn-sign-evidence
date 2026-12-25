@@ -236,7 +236,7 @@ test('checkpoint origin, root, signature and self-supplied key cannot set trust'
   const original = decode(vector.proof.checkpointNoteBase64);
   assert.throws(() => verifySyntheticTiledLogProof(jws,
     proof({checkpointNoteBytes: Buffer.concat([Buffer.from([0xef, 0xbb, 0xbf]),
-      original])}), policy()), /BOM/);
+      original])}), policy()), /Unexpected checkpoint origin/);
   const changedOrigin = Buffer.from(original.toString('utf8').replace(
     policyVector.origin, 'example.invalid/forged-log'), 'utf8');
   assert.throws(() => verifySyntheticTiledLogProof(jws,

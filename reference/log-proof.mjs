@@ -2,9 +2,12 @@ import {createHash, createPublicKey, verify} from 'node:crypto';
 import {types} from 'node:util';
 import {ed25519PublicKey} from './ed25519-public-key.mjs';
 
-const utf8 = new TextDecoder('utf-8', {fatal: true});
+// Without ignoreBOM the decoder drops a leading U+FEFF, which can belong to a log origin.
+const utf8 = new TextDecoder('utf-8', {fatal: true, ignoreBOM: true});
 const label = Buffer.alloc(7);
 label.write('CCWSL1\0', 'ascii');
+const recordLabel = Buffer.alloc(7);
+recordLabel.write('CCWRL1\0', 'ascii');
 // The name identifies the field layout. The one tile can be partial or full.
 const artifactFormat = 'synthetic-one-partial-tile-proof-v1';
 const artifactKeys = ['format', 'entryIndex', 'checkpointNoteBase64',
@@ -182,6 +185,9 @@ export const MLDSA87_PRIVATE_SIGNATURE_TYPE_HEX = Buffer.concat([
   Buffer.from([0xff]), Buffer.from('certconcord/tlog-ml-dsa-87/v1', 'ascii'),
 ]).toString('hex');
 const mlDsa87SpkiPrefix = Buffer.from('30820a32300b060960864801650304031303820a2100', 'hex');
+// Signed Note forbids any Unicode space in a key name; this reads it as the Unicode
+// property White_Space, which has U+0085 and lacks U+FEFF, unlike \s.
+const signatureLine = /^— ([^\p{White_Space}+]+) ([A-Za-z0-9+/]+={0,2})$/u;
 const mlDsa87PublicKeyBytes = 2592;
 const mlDsa87SignatureBytes = 4627;
 const cosignedSubtreeLabel = Buffer.from('subtree/v1\n\0', 'ascii');
@@ -234,7 +240,7 @@ function mlDsa87Checkpoint(source, lines, signatures, origin, size, root, trust)
   let timestamp = null;
   const seenSignatures = new Set();
   for (const line of signatures) {
-    const match = /^— ([^\s+]+) ([A-Za-z0-9+/]+={0,2})$/.exec(line);
+    const match = signatureLine.exec(line);
     if (!match) throw new TypeError('Malformed signed-note signature line');
     const signature = canonicalBase64(match[2], 'note signature');
     if (signature.length < 4) throw new TypeError('Short note signature');
@@ -265,8 +271,6 @@ function signedCheckpoint(rawBytes, trust) {
   const source = bytes(rawBytes, 'checkpoint', {minimum: 1,
     maximum: localInputBound,
     error: 'Checkpoint is empty or outside the synthetic size bound'});
-  if (source.subarray(0, 3).equals(Buffer.from([0xef, 0xbb, 0xbf])))
-    throw new TypeError('Signed checkpoint BOM is not accepted');
   const raw = utf8.decode(source);
   if (/[\x00-\x09\x0b-\x1f]/.test(raw))
     throw new TypeError('Checkpoint contains a forbidden control character');
@@ -305,7 +309,7 @@ function signedCheckpoint(rawBytes, trust) {
   let signatureHash = null;
   const seenSignatures = new Set();
   for (const line of signatures) {
-    const match = /^— ([^\s+]+) ([A-Za-z0-9+/]+={0,2})$/.exec(line);
+    const match = signatureLine.exec(line);
     if (!match) throw new TypeError('Malformed signed-note signature line');
     const signature = canonicalBase64(match[2], 'note signature');
     if (signature.length < 4) throw new TypeError('Short note signature');
@@ -348,6 +352,14 @@ export function syntheticJwsLogEntry(jwsBytes) {
   if (jws.length === 0 || !jws.every(value => value < 0x80))
     throw new TypeError('Complete compact JWS must be nonempty ASCII bytes');
   return bytes(Buffer.concat([label, sha256(jws)]), 'synthetic log entry');
+}
+
+// The entry for the exact bytes of any other record. Its label differs, so a digest of a
+// record is never read as that of a JWS.
+export function syntheticRecordLogEntry(recordBytes) {
+  const record = bytes(recordBytes, 'complete record', {minimum: 1, maximum: localInputBound,
+    error: 'Complete record is empty or outside the synthetic size bound'});
+  return bytes(Buffer.concat([recordLabel, sha256(record)]), 'synthetic log entry');
 }
 
 // This narrow JSON encoding is byte-canonical within the synthetic fixture.
@@ -459,12 +471,21 @@ function includedLeaf(proof, index, checkpoint, expectedEntry) {
 // The caller must validate policy.origin against C2SP Checkpoints v1.1.0 origin
 // syntax before this call; this sample checks only its exact signed equality.
 export function verifySyntheticTiledLogProof(jwsBytes, proof, policy) {
+  return tiledLogProof(syntheticJwsLogEntry, jwsBytes, proof, policy);
+}
+
+// The same verification for the entry of syntheticRecordLogEntry.
+export function verifySyntheticRecordLogProof(recordBytes, proof, policy) {
+  return tiledLogProof(syntheticRecordLogEntry, recordBytes, proof, policy);
+}
+
+function tiledLogProof(logEntry, loggedBytes, proof, policy) {
   if (proof === null || typeof proof !== 'object' ||
       policy === null || typeof policy !== 'object')
     throw new TypeError('Proof and independent log policy are required');
   const {trust, noteBytes: previousCheckpointNoteBytes} = logTrust(policy,
     'previousCheckpointNoteBytes', 'previous checkpoint');
-  const expectedEntry = syntheticJwsLogEntry(jwsBytes);
+  const expectedEntry = logEntry(loggedBytes);
   const index = proof.entryIndex;
   const current = signedCheckpoint(proof.checkpointNoteBytes, trust);
   const previous = signedCheckpoint(previousCheckpointNoteBytes, trust);
@@ -508,12 +529,22 @@ export function verifySyntheticTiledLogProof(jwsBytes, proof, policy) {
 // consistency path inside the proof belongs to an earlier step and is not read. The
 // result does not replace the accepted checkpoint.
 export function verifySyntheticOlderLogProof(jwsBytes, proof, laterConsistencyPathHex, policy) {
+  return olderLogProof(syntheticJwsLogEntry, jwsBytes, proof, laterConsistencyPathHex, policy);
+}
+
+// The same verification for the entry of syntheticRecordLogEntry.
+export function verifySyntheticOlderRecordLogProof(recordBytes, proof, laterConsistencyPathHex,
+  policy) {
+  return olderLogProof(syntheticRecordLogEntry, recordBytes, proof, laterConsistencyPathHex, policy);
+}
+
+function olderLogProof(logEntry, loggedBytes, proof, laterConsistencyPathHex, policy) {
   if (proof === null || typeof proof !== 'object' ||
       policy === null || typeof policy !== 'object')
     throw new TypeError('Proof and independent log policy are required');
   const {trust, noteBytes: acceptedCheckpointNoteBytes} = logTrust(policy,
     'acceptedCheckpointNoteBytes', 'accepted checkpoint');
-  const expectedEntry = syntheticJwsLogEntry(jwsBytes);
+  const expectedEntry = logEntry(loggedBytes);
   const index = proof.entryIndex;
   const older = signedCheckpoint(proof.checkpointNoteBytes, trust);
   const accepted = signedCheckpoint(acceptedCheckpointNoteBytes, trust);
@@ -544,4 +575,52 @@ export function verifySyntheticOlderLogProof(jwsBytes, proof, laterConsistencyPa
           signatureHash: checkpoint.signatureHash}))),
     }),
   });
+}
+
+// Runs one step of a key change and returns its result with both of its checkpoints.
+function keyChangeStep(logEntry, loggedBytes, step) {
+  const {proof, policy, laterConsistencyPathHex} = step ?? {};
+  if (laterConsistencyPathHex === undefined) {
+    const result = tiledLogProof(logEntry, loggedBytes, proof, policy);
+    return {result,
+      from: {size: result.previousSize, time: result.previousCheckpointTimestamp,
+        sha256: result.previousCheckpointSha256},
+      to: {size: result.currentSize, time: result.checkpointTimestamp,
+        sha256: result.checkpointSha256}};
+  }
+  const result = olderLogProof(logEntry, loggedBytes, proof, laterConsistencyPathHex, policy);
+  return {result,
+    from: {size: result.checkpointSize, time: result.checkpointTimestamp,
+      sha256: result.checkpointSha256},
+    to: {size: result.acceptedSize, time: result.acceptedCheckpointTimestamp,
+      sha256: result.acceptedCheckpointSha256}};
+}
+
+// Verifies a proof across a change of the log from one ML-DSA-87 key to another. The old
+// key verifies up to one checkpoint that both keys have signed, and the new key from it.
+// Each step takes {proof, policy} of verifySyntheticTiledLogProof, or with
+// laterConsistencyPathHex the inputs of verifySyntheticOlderLogProof. A step compares only
+// the times of one key, so this function compares the times across the two keys.
+export function verifySyntheticLogKeyChange(jwsBytes, oldKeyStep, newKeyStep) {
+  return logKeyChange(syntheticJwsLogEntry, jwsBytes, oldKeyStep, newKeyStep);
+}
+
+// The same verification for the entry of syntheticRecordLogEntry.
+export function verifySyntheticRecordLogKeyChange(recordBytes, oldKeyStep, newKeyStep) {
+  return logKeyChange(syntheticRecordLogEntry, recordBytes, oldKeyStep, newKeyStep);
+}
+
+function logKeyChange(logEntry, loggedBytes, oldKeyStep, newKeyStep) {
+  const before = keyChangeStep(logEntry, loggedBytes, oldKeyStep);
+  const after = keyChangeStep(logEntry, loggedBytes, newKeyStep);
+  if (before.to.time === undefined || after.from.time === undefined)
+    throw new TypeError('A log key change requires two ML-DSA-87 steps');
+  if (before.to.sha256 !== after.from.sha256)
+    throw new TypeError('The two steps of a log key change do not share one checkpoint');
+  // Two signatures over one tree do not contradict each other in either order.
+  for (const old of [before.from, before.to])
+    for (const next of [after.from, after.to])
+      if (old.size < next.size && BigInt(old.time) > BigInt(next.time))
+        throw new TypeError('Old log key signed a smaller tree later than the new log key signed a larger tree');
+  return Object.freeze({oldKey: before.result, newKey: after.result});
 }

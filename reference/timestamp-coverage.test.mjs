@@ -2,11 +2,14 @@ import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
 import {readFileSync} from 'node:fs';
 import test from 'node:test';
+import {readCoveredRecord, readOperationRecord} from './covered-record.mjs';
 import {inspectSyntheticOperation} from './evidence.mjs';
-import {checkFixedToken, isBefore, latestTime} from './fixed-timestamp-token.mjs';
+import {checkFixedToken, isBefore, latestTime, withinValidity} from './fixed-timestamp-token.mjs';
 
 const read = name => readFileSync(new URL('../vectors/' + name, import.meta.url));
 const vector = JSON.parse(read('timestamp-coverage.json'));
+const validity = JSON.parse(read('timestamp-certificate-validity.json'));
+const recordForm = JSON.parse(read('covered-record-form.json'));
 const snapshot = read('operation-evidence.json');
 const otherSnapshot = Buffer.from(snapshot.toString('utf8').replace(
   JSON.parse(snapshot).signingOperation.signatureHex,
@@ -18,24 +21,30 @@ const tokenBytes = name => base64(vector.tokens[name].tokenDerBase64);
 
 const noPolicy = {requireAttestation: false, requireUserPresence: false,
   requireUserVerification: false, requireAssociatedWebAuthnResult: false};
-const listed = bytes => inspectSyntheticOperation(JSON.parse(bytes), noPolicy).classicalSignatures;
+const listed = bytes =>
+  inspectSyntheticOperation(readCoveredRecord(bytes), noPolicy).classicalSignatures;
 
 // Binds the covered bytes to one signature listed in classicalSignatures.
 function coveredSignature(bytes, {signatureHash}) {
-  const signature = Buffer.from(JSON.parse(bytes).signingOperation.signatureHex, 'hex');
+  const {signature} = readOperationRecord(bytes);
   assert.equal(signature.length, 64);
   assert.equal(digest('sha256', signature), signatureHash, 'covered signature');
   return signatureHash;
 }
 
-// Example caller: verify the assertion, bind the token to it, then compare the
-// latest possible token time with the tier A deadline.
-function counts(token, deadline = vector.classicalDeadline) {
+// Example caller: verify the assertion, bind the token to it, compare the latest
+// possible token time with the tier A deadline, and require the token to be from the
+// validity period of its certificates. A record with another form covers nothing.
+function counts(token, deadline = vector.classicalDeadline, root = anchor, bytes = snapshot) {
   const [signature] = listed(snapshot);
   if (signature === undefined || token === null) return false;
-  const latest = latestTime(checkFixedToken(token, snapshot, anchor));
-  coveredSignature(snapshot, signature);
-  return isBefore(latest, deadline);
+  const time = checkFixedToken(token, bytes, root);
+  try {
+    coveredSignature(bytes, signature);
+  } catch {
+    return false;
+  }
+  return isBefore(latestTime(time), deadline) && withinValidity(time);
 }
 
 test('coverage vector pins the operation record and states synthetic times', () => {
@@ -71,6 +80,20 @@ test('token whose upper bound equals the deadline does not count', () => {
 test('token whose upper bound is one second late does not count', () => {
   assert.equal(counts(tokenBytes('afterDeadline')), false);
   assert.equal(counts(tokenBytes('afterDeadline'), '2026-12-02T00:00:02Z'), true);
+});
+
+test('token dated before its certificate does not count', () => {
+  const {token, certificates} = validity.cases.find(({id}) => id === 'certificate-from-the-deadline');
+  const root = base64(validity.certificates[certificates].rootDerBase64);
+  assert.equal(token.genTime, vector.tokens.beforeDeadline.genTime);
+  assert.equal(counts(base64(token.tokenDerBase64), vector.classicalDeadline, root), false);
+});
+
+test('only a record that all JSON parsers read alike covers the signature', async context => {
+  for (const {id, expected, recordBase64, token} of recordForm.operation)
+    await context.test(id, () => assert.equal(counts(base64(token.tokenDerBase64),
+      vector.classicalDeadline, base64(recordForm.trustAnchorDerBase64), base64(recordBase64)),
+    expected === 'covers'));
 });
 
 test('late token with a backdated genTime breaks the message digest', () => {

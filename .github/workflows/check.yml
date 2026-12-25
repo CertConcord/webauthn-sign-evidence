@@ -12,3 +12,4 @@ jobs:
           node-version: 24.22.3
       - run: npm run check
       - run: npm test
+      - run: python3 tools/second-reader/compare.py

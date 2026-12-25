@@ -4,10 +4,12 @@ import {X509Certificate, createHash, verify} from 'node:crypto';
 
 const digest = (algorithm, value) => createHash(algorithm).update(value).digest('hex');
 
-// Splits DER with definite, minimal lengths. The caller checks the number of elements.
+// Splits DER with one-byte tags and definite, minimal lengths. The caller checks the tags
+// and the number of elements.
 export function elements(bytes) {
   const result = [];
   for (let rest = bytes; rest.length !== 0;) {
+    assert((rest[0] & 0x1f) !== 0x1f, 'DER tag form');
     let length = rest[1];
     let header = 2;
     if (length >= 0x80) {
@@ -33,13 +35,107 @@ export function open(node, ...tags) {
 const SHA512 = '300b0609608648016503040203';
 const ML_DSA_87 = '300b0609608648016503040313';
 const TST_INFO = '060b2a864886f70d0109100104';
+const SIGNING_CERTIFICATE = '060b2a864886f70d010910020c';
+const SIGNING_CERTIFICATE_V2 = '060b2a864886f70d010910022f';
+const KEY_USAGE = '0603551d0f';
+const EXTENDED_KEY_USAGE = '0603551d25';
+const TIMESTAMPING = '2b06010505070308';
 const rawHex = node => node.raw.toString('hex');
+
+function only(bytes, tag) {
+  const [node, ...rest] = elements(bytes);
+  assert(node?.tag === tag && rest.length === 0);
+  return node.content;
+}
+
+// The signed fields of a certificate without the field [0], which holds the version.
+function certificateFields(certificate) {
+  const [signed] = elements(certificate.content);
+  return elements(signed.content).filter(node => node.tag !== 0xa0);
+}
+
+function issuerAndSerial(certificate) {
+  const [serialNumber, , issuer] = certificateFields(certificate);
+  return {issuer: issuer.raw, serialNumber: serialNumber.raw};
+}
+
+// The one extension with this identifier, or undefined.
+function extension(list, identifier) {
+  const found = list.filter(node => {
+    const [type] = elements(node.content);
+    return type && rawHex(type) === identifier;
+  });
+  if (found.length === 0) return undefined;
+  assert(found.length === 1 && found[0].tag === 0x30);
+  const [, ...parts] = elements(found[0].content);
+  const critical = parts.length === 2;
+  if (critical) assert.equal(rawHex(parts.shift()), '0101ff');
+  assert(parts.length === 1 && parts[0].tag === 0x04);
+  return {critical, value: parts[0].content};
+}
+
+// The certificate must be one for timestamping: RFC 3161 section 2.3 requires one critical
+// extended key usage extension with only this purpose. A key usage extension may be absent;
+// if present, it must allow signatures (digitalSignature or nonRepudiation). The argument is
+// what follows the public key in the signed fields. No other extension is checked, also not
+// an unknown critical one.
+export function checkPurpose(afterPublicKey) {
+  let list;
+  try {
+    const fields = elements(afterPublicKey).filter(node => node.tag === 0xa3);
+    assert(fields.length === 1);
+    list = elements(only(fields[0].content, 0x30));
+    const {critical, value} = extension(list, EXTENDED_KEY_USAGE);
+    assert(critical && only(only(value, 0x30), 0x06).toString('hex') === TIMESTAMPING);
+  } catch {
+    throw new Error('certificate purpose');
+  }
+  try {
+    const usage = extension(list, KEY_USAGE);
+    if (!usage) return;
+    const bits = only(usage.value, 0x03);
+    const unused = bits[0];
+    assert(unused <= 7 && (bits.at(-1) & (1 << unused) - 1) === 0 && (bits[1] & 0xc0) !== 0);
+  } catch {
+    throw new Error('certificate key usage');
+  }
+}
+
+// The certificate and the name in SignerInfo are not signed, but this attribute is. It must
+// hold one ESSCertIDv2 of RFC 5035 without policies and without a stated hash algorithm,
+// which then is SHA-256. The issuer and the serial number in it are optional. The first
+// version of the attribute must be absent, because this reader does not compare it.
+function checkIdentifier(attributes, certificate) {
+  const attribute = attributes.get(SIGNING_CERTIFICATE_V2);
+  assert(attribute, 'no certificate identifier');
+  assert(!attributes.has(SIGNING_CERTIFICATE), 'certificate identifier form');
+  let hash, name, issuerName, serial;
+  try {
+    const parts = elements(only(only(only(attribute, 0x30), 0x30), 0x30));
+    [hash, name] = parts;
+    assert(hash.tag === 0x04 && parts.length <= 2);
+    if (name) {
+      assert(name.tag === 0x30);
+      const [names, number, ...rest] = elements(name.content);
+      assert(names.tag === 0x30 && number.tag === 0x02 && rest.length === 0);
+      issuerName = only(names.content, 0xa4);
+      serial = number.raw;
+    }
+  } catch {
+    throw new Error('certificate identifier form');
+  }
+  assert(hash.content.toString('hex') === digest('sha256', certificate.raw),
+    'identifier of another certificate');
+  const {issuer, serialNumber} = issuerAndSerial(certificate);
+  assert(!name || issuerName.equals(issuer) && serial.equals(serialNumber),
+    'name in the certificate identifier');
+}
 
 // RFC 3161 section 2.4.2: a fraction must not end in zero, and midnight is 000000 of
 // the next day. Date.parse moves an hour of 24 and a day such as February 30 forward, so
 // the result must give the same text again. A second of 60 is refused. A part below one
 // microsecond is rounded up, so the result is never earlier than the stated time.
-function timeMicros(text) {
+export function timeMicros(text) {
   const parts = /^(\d{4})(\d\d)(\d\d)(\d\d)(\d\d)(\d\d)(?:\.(\d*[1-9]))?Z$/.exec(text);
   assert(parts, 'genTime');
   const [, year, month, day, hour, minute, second, fraction = ''] = parts;
@@ -50,7 +146,7 @@ function timeMicros(text) {
     (fraction.length > 6 ? 1n : 0n);
 }
 
-function integer(node) {
+export function integer(node) {
   const {content} = node;
   assert(content.length > 0 && !(content.length > 1 &&
     (content[0] === 0 && content[1] < 0x80 || content[0] === 0xff && content[1] >= 0x80)),
@@ -87,13 +183,30 @@ export function latestTime({genTimeMicros, accuracyMicros}, policyAccuracyMicros
 export const isBefore = (latest, deadline) =>
   latest !== null && latest < BigInt(Date.parse(deadline)) * 1000n;
 
+// Whether the token can only have been created while both of its certificates were valid:
+// genTime is not before notBefore, and the latest time is not after notAfter. RFC 5280
+// includes both ends. That this holds for the certificates of the TSA is a rule of this
+// component. It does not compare the certificates with the present time.
+export function withinValidity(result, policyAccuracyMicros = null) {
+  const latest = latestTime(result, policyAccuracyMicros);
+  return latest !== null && result.validity.every(({notBefore, notAfter}) =>
+    notBefore <= result.genTimeMicros && latest <= notAfter);
+}
+
+const validityOf = ({validFrom, validTo}) => ({notBefore: BigInt(Date.parse(validFrom)) * 1000n,
+  notAfter: BigInt(Date.parse(validTo)) * 1000n});
+
 // Reads the synthetic tokens of this package for its tests. It is not a general RFC 3161
 // verifier. It does not read requests, policies, version or serial numbers, the nonce
-// value, certificate identifiers, validity periods or purposes, and it does not check the
-// order of the signed attributes.
+// value, the set of digest algorithms or the values of signed attributes other than
+// content-type, message-digest and the certificate identifier, and it does not check the
+// order of the signed attributes. It returns the signer certificate, and the validity periods
+// of this certificate and of the root in this order, which the caller applies with
+// withinValidity.
 export function checkFixedToken(token, coveredBytes, anchorBytes) {
   const [contentInfo, ...trailing] = elements(token);
   assert.equal(trailing.length, 0, 'trailing token bytes');
+  assert.equal(contentInfo.tag, 0x30, 'DER structure');
   const [contentType, wrapped] = open(contentInfo, 0x06, 0xa0);
   assert.equal(rawHex(contentType), '06092a864886f70d010702', 'signed-data');
   const [signedData] = open(wrapped, 0x30);
@@ -104,7 +217,7 @@ export function checkFixedToken(token, coveredBytes, anchorBytes) {
   const [{content: info}] = open(eContent, 0x04);
   const [certificateNode] = open(certificates, 0x30);
   const [signerInfo] = open(signerInfos, 0x30);
-  const [, , digestAlgorithm, signedAttributes, signatureAlgorithm, signature] =
+  const [, signerName, digestAlgorithm, signedAttributes, signatureAlgorithm, signature] =
     open(signerInfo, 0x02, 0x30, 0x30, 0xa0, 0x30, 0x04);
   assert.equal(rawHex(digestAlgorithm), SHA512, 'digest algorithm');
   assert.equal(rawHex(signatureAlgorithm), ML_DSA_87, 'signature algorithm');
@@ -114,9 +227,12 @@ export function checkFixedToken(token, coveredBytes, anchorBytes) {
   assert.equal(root.publicKey.asymmetricKeyType, 'ml-dsa-87', 'root key');
   assert.equal(signer.publicKey.asymmetricKeyType, 'ml-dsa-87', 'signer key');
   assert(root.ca && signer.checkIssued(root) && signer.verify(root.publicKey), 'certificate chain');
+  const {issuer, serialNumber} = issuerAndSerial(certificateNode);
+  assert(signerName.content.equals(Buffer.concat([issuer, serialNumber])), 'signer name');
 
   const attributeNodes = elements(signedAttributes.content);
   const attributes = new Map(attributeNodes.map(node => {
+    assert.equal(node.tag, 0x30, 'DER structure');
     const [type, values] = open(node, 0x06, 0x31);
     return [rawHex(type), values.content];
   }));
@@ -125,6 +241,8 @@ export function checkFixedToken(token, coveredBytes, anchorBytes) {
     'content-type attribute');
   assert.equal(attributes.get('06092a864886f70d010904')?.toString('hex'),
     '0440' + digest('sha512', info), 'message digest');
+  checkIdentifier(attributes, certificateNode);
+  checkPurpose(Buffer.concat(certificateFields(certificateNode).slice(6).map(node => node.raw)));
   // RFC 5652 section 5.4: the signed bytes carry the SET OF tag, not [0].
   const signedBytes = Buffer.from(signedAttributes.raw);
   signedBytes[0] = 0x31;
@@ -141,5 +259,6 @@ export function checkFixedToken(token, coveredBytes, anchorBytes) {
   // Node's ascii decoder clears the high bit of each byte; latin1 keeps it.
   const text = genTime.content.toString('latin1');
   return {genTime: text, genTimeMicros: timeMicros(text),
-    accuracyMicros: hasAccuracy ? statedAccuracy(accuracy) : null};
+    accuracyMicros: hasAccuracy ? statedAccuracy(accuracy) : null,
+    signer, validity: [signer, root].map(validityOf)};
 }
