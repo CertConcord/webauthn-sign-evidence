@@ -4,6 +4,7 @@ import {readFileSync} from 'node:fs';
 import test from 'node:test';
 import {checkFixedToken, checkPurpose, elements} from './fixed-timestamp-token.mjs';
 import {readRsaResponse} from './rsa-timestamp-response.mjs';
+import {present} from './superseded.mjs';
 import {chainInput, tokenChain} from './token-chain.mjs';
 
 const read = name => readFileSync(new URL('../vectors/' + name, import.meta.url));
@@ -14,8 +15,10 @@ const root = base64(vector.rootsDerBase64.root);
 const tokens = Object.fromEntries(Object.entries(vector.tokens).map(
   ([name, {tokenDerBase64}]) => [name, base64(tokenDerBase64)]));
 const errors = {'key-purpose': 'certificate purpose', 'key-usage': 'certificate key usage'};
+const now = group => present('timestamp-certificate-purpose.json', group, vector[group]);
 const refused = (check, rule) =>
-  assert.throws(check, ({message}) => message.split('\n')[0] === errors[rule]);
+  assert.throws(check, ({message}) => message.split('\n')[0] ===
+    (rule === 'signer-form' ? 'signer certificate form' : errors[rule]));
 
 test('the vector states synthetic times and a rule for each result', () => {
   assert.deepEqual([vector.issuedByTsa, vector.timesAreSynthetic], [false, true]);
@@ -28,7 +31,7 @@ test('the vector states synthetic times and a rule for each result', () => {
 });
 
 test('a certificate has one critical purpose, timestamping, and may sign', async context => {
-  for (const {id, afterPublicKeyHex, expected} of vector.forms)
+  for (const {id, afterPublicKeyHex, expected} of now('forms'))
     await context.test(id, () => {
       const check = () => checkPurpose(Buffer.from(afterPublicKeyHex, 'hex'));
       if (expected === 'read') check();
@@ -37,7 +40,7 @@ test('a certificate has one critical purpose, timestamping, and may sign', async
 });
 
 test('the reader takes a token only under a certificate for timestamping', async context => {
-  for (const {id, token, expected} of vector.cases)
+  for (const {id, token, expected} of now('cases'))
     await context.test(id, () => {
       const check = () => checkFixedToken(tokens[token], operation, root);
       if (expected === 'read') assert.equal(check().genTime, vector.tokens[token].genTime);
@@ -56,7 +59,7 @@ test('a certificate for another purpose starts or renews no chain', async contex
 // The root as the signer has a valid chain: it issued itself.
 test('an RSA response needs a certificate for timestamping', async context => {
   const stored = JSON.parse(read('rsa-timestamp-response.json'));
-  for (const {id, of, changes, expected} of vector.rsa)
+  for (const {id, of, changes, expected} of now('rsa'))
     await context.test(id, () => {
       const item = stored.cases.find(other => other.id === of);
       let response = base64(item.responseDerBase64);
@@ -65,7 +68,7 @@ test('an RSA response needs a certificate for timestamping', async context => {
           response.subarray(at + remove)]);
       assert.throws(() => readRsaResponse({response, request: base64(item.requestDerBase64),
         covered: base64(stored.coveredBase64[item.covered]),
-        root: new X509Certificate(base64(stored.rootsDerBase64[item.root]))}), {message: expected});
+        root: base64(stored.rootsDerBase64[item.root])}), {message: expected});
     });
 });
 
@@ -76,7 +79,7 @@ test('each error for a damaged RSA response is the name of a rule', () => {
   const names = new Set([...Object.keys(stored.rules), ...Object.keys(vector.rsaRules)]);
   const response = base64(item.responseDerBase64);
   const others = {request: base64(item.requestDerBase64), covered: base64(stored.coveredBase64.jws),
-    root: new X509Certificate(base64(stored.rootsDerBase64.root))};
+    root: base64(stored.rootsDerBase64.root)};
   for (let at = 0; at < response.length; at++) {
     const changed = Buffer.from(response);
     changed[at] ^= 0x80;

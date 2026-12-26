@@ -32,7 +32,7 @@ const utc = text => Date.parse(text.replace(
 // The first token of an outer snapshot, read with the request beside it.
 const readFirst = outer => readRsaResponse({response: Buffer.from(outer.timestampResponseDerBytes()),
   request: Buffer.from(outer.timestampRequestDerBytes()),
-  covered: Buffer.from(outer.compactJwsBytes()), root: rsaRoot});
+  covered: Buffer.from(outer.compactJwsBytes()), root: rsaRoot.raw});
 
 // Reads the snapshot, root and JWS key from covered bytes; other bytes hold none of them.
 function contents(bytes) {
@@ -47,7 +47,7 @@ function contents(bytes) {
 function readRenewal(name) {
   if (name === 'later-timestamp.json') {
     readRsaResponse({response: base64(later.laterResponseDerBase64),
-      request: base64(later.laterRequestDerBase64), covered: snapshot, root: rsaRoot});
+      request: base64(later.laterRequestDerBase64), covered: snapshot, root: rsaRoot.raw});
     return {postQuantum: false, latest: null, within: false, held: contents(snapshot)};
   }
   const late = form.renewals[name];
@@ -140,10 +140,10 @@ test('the first token and its TSA certificate verify under the RSA test root', (
   assert.deepEqual(first.signature, coveredBytes('signatureOnly'));
   const changed = Buffer.from(response);
   changed[changed.length - 1] ^= 1;
-  const given = {response, request, covered, root: rsaRoot};
+  const given = {response, request, covered, root: rsaRoot.raw};
   assert.throws(() => readRsaResponse({...given, response: changed}), {message: 'signature'});
   assert.throws(() => readRsaResponse({...given,
-    root: new X509Certificate(responses.otherTestRootPem)}), {message: 'certificate-chain'});
+    root: new X509Certificate(responses.otherTestRootPem).raw}), {message: 'certificate-chain'});
   const otherJws = Buffer.from(covered);
   otherJws[0] ^= 1;
   assert.throws(() => readRsaResponse({...given, covered: otherJws}), {message: 'imprint'});

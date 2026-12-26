@@ -66,6 +66,7 @@ export const signedAttribute = (id, value) => seq(oid(id), der(0x31, value));
 
 // An accuracy other than one second is given as DER in hex; an empty string omits it.
 // form.info and form.attributes change the TSTInfo and the signed attributes before signing;
+// form.order takes the attributes in the order of DER and gives the one to write.
 // form.unsignedAttributes is DER in hex after the signature. form.signer is a certificate
 // from newSigner.
 const oneSecond = '3003020101';
@@ -83,7 +84,8 @@ export function issue(covered, genTime, serial, accuracyDerHex = oneSecond, form
     signedAttribute('2a864886f70d010910022f', seq(seq(seq(
       octets(hex(digest('sha256', signer.certificate))), issuerSerial)))),
   ];
-  const attributes = der(0x31, ...(form.attributes?.(list) ?? list).sort(Buffer.compare));
+  const sorted = (form.attributes?.(list) ?? list).sort(Buffer.compare);
+  const attributes = der(0x31, ...(form.order?.(sorted) ?? sorted));
   const signature = sign(null, attributes, signer.key.privateKey);
   const retagged = Buffer.from(attributes);
   retagged[0] = 0xa0;

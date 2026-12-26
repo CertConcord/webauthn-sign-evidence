@@ -1,6 +1,7 @@
 import {createHash, createPublicKey, verify} from 'node:crypto';
 import {types} from 'node:util';
 import {ed25519PublicKey} from './ed25519-public-key.mjs';
+import {nestedTooDeeply} from './json-text.mjs';
 
 // Without ignoreBOM the decoder drops a leading U+FEFF, which can belong to a log origin.
 const utf8 = new TextDecoder('utf-8', {fatal: true, ignoreBOM: true});
@@ -371,6 +372,7 @@ export function restoreSyntheticLogProofArtifact(artifactBytes) {
   if (source.subarray(0, 3).equals(Buffer.from([0xef, 0xbb, 0xbf])))
     throw new TypeError('Malformed synthetic log proof artifact BOM');
   const raw = utf8.decode(source);
+  if (nestedTooDeeply(raw)) throw new TypeError('Log proof artifact is nested too deeply');
   let value;
   try {
     value = JSON.parse(raw);

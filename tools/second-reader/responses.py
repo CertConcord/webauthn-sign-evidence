@@ -13,7 +13,6 @@ from tokens import INTEGER, OCTETS, OID, SEQUENCE, SET, elements, oid
 SHA256 = oid('0609608648016503040201')
 NULL = oid('0500')
 RSA = oid('06092a864886f70d010101') + NULL
-SHA256_WITH_RSA = oid('06092a864886f70d01010b') + NULL
 SIGNING_CERTIFICATE = oid('2a864886f70d010910020c')
 GENERALIZED_TIME, BOOLEAN, CONTEXT_0 = 0x18, 0x01, 0xa0
 
@@ -53,19 +52,19 @@ def signed_fields(raw, reason):
     return fields
 
 
-def issued(raw, root, reason):
-    """The certificate, which the root has issued."""
-    try:
-        _, _, signature = parts(tokens.only(raw, SEQUENCE, reason), reason,
-                                (SEQUENCE, SEQUENCE, tokens.BITS))
-        signer = tokens.certificate(raw)
-        need(signature[1][:1] == b'\x00' and root['ca'] and signer['issuer'] == root['subject'] and
-             root['algorithm'] == signer['algorithm'] == RSA and
-             signer['signatureAlgorithm'] == SHA256_WITH_RSA and
-             rsa_valid(root['key'], signer['signed'], signer['signature']), reason)
-    except (Refused, ValueError, IndexError):
-        raise Refused(reason) from None
-    return signer
+def same_key_identifier(signer, root):
+    """If the signer names the key of its issuer and the root names its own, they are the same."""
+    return None in (signer['authorityKey'], root['subjectKey']) or \
+        signer['authorityKey'] == root['subjectKey']
+
+
+def issued(raw, anchor, reason):
+    """The certificate and the root that has issued it, both in the form that the draft gives."""
+    signer, root = (tokens.token_certificate(held, reason, rsa=True) for held in (raw, anchor))
+    need(root['signsCertificates'] and signer['issuer'] == root['subject'] and
+         same_key_identifier(signer, root) and
+         rsa_valid(root['key'], signer['signed'], signer['signature']), reason)
+    return signer, root
 
 
 def signed_attributes(raw, reason):
@@ -83,6 +82,19 @@ def signed_attributes(raw, reason):
     return values
 
 
+def tst_info(raw, covered):
+    """The fields of a TSTInfo over the covered bytes, and its nonce if it has one."""
+    form = 'RSA token form'
+    before = (INTEGER, OID, SEQUENCE, INTEGER, GENERALIZED_TIME, SEQUENCE, BOOLEAN)
+    info = parts(parts(raw, form, (SEQUENCE,))[0][1], form,
+                 (*before, CONTEXT_0), (*before, INTEGER, CONTEXT_0))
+    need(info[0][1] == b'\x01', form)
+    need(info[5][1] == oid('020101'), form)
+    imprint = oid('300d') + SHA256 + NULL + b'\x04\x20' + hashlib.sha256(covered).digest()
+    need(info[2][1] == imprint, 'RSA imprint')
+    return info, info[7][2] if len(info) == 9 else None
+
+
 def response(raw, request, covered, anchor):
     reply = parts(raw, 'response form', (SEQUENCE,))[0][1]
     info, *token = parts(reply, 'response form', (SEQUENCE,), (SEQUENCE, SEQUENCE))
@@ -95,50 +107,48 @@ def response(raw, request, covered, anchor):
     form = 'RSA token form'
     kind, wrapped = parts(token[0][1], form, (OID, CONTEXT_0))
     signed = parts(wrapped[1], form, (SEQUENCE,))[0][1]
-    _, _, encapsulated, certificates, signers = parts(
+    version, _, encapsulated, certificates, signers = parts(
         signed, form, (INTEGER, SET, SEQUENCE, CONTEXT_0, SET))
+    need(version[1] == b'\x03', form)
     content_type, content = parts(encapsulated[1], form, (OID, CONTEXT_0))
     need(kind[1] == tokens.SIGNED_DATA and content_type[1] == tokens.TST_INFO, form)
     content = parts(content[1], form, (OCTETS,))[0][1]
     embedded = parts(certificates[1], form, (SEQUENCE,))[0][2]
     fields = signed_fields(embedded, form)
     signer_info = parts(signers[1], form, (SEQUENCE,))[0][1]
-    _, name, hashing, attributes, signing, signature = parts(
+    version, name, hashing, attributes, signing, signature = parts(
         signer_info, form, (INTEGER, SEQUENCE, SEQUENCE, CONTEXT_0, SEQUENCE, OCTETS))
+    need(version[1] == b'\x01', form)
 
     need(hashing[1] in (SHA256, SHA256 + NULL) and signing[1] == RSA, 'RSA signer algorithm')
     need(name[1] == fields[2][2] + fields[0][2], 'RSA signer name')
     try:
-        tokens.for_timestamping(b''.join(field[2] for field in fields[6:]))
+        tokens.for_timestamping(b''.join(field[2] for field in fields[6:]), rsa=True)
     except Refused:
         raise Refused('RSA certificate purpose') from None
-    root = tokens.certificate(anchor)
-    signer = issued(embedded, root, 'RSA certificate chain')
+    signer, root = issued(embedded, anchor, 'RSA certificate chain')
 
     value = signed_attributes(attributes[1], 'RSA signed attributes')
     need(value.get(tokens.CONTENT_TYPE) == b'\x06\x0b' + tokens.TST_INFO and
          tokens.MESSAGE_DIGEST in value, 'RSA signed attributes')
+    tokens.value_counts(value, 'RSA signed attributes')
+    tokens.algorithm_protection(value, hashing[1], signing[1], 'RSA signed attributes')
     need(value[tokens.MESSAGE_DIGEST] == b'\x04\x20' + hashlib.sha256(content).digest(),
          'RSA message digest')
     need(value.get(SIGNING_CERTIFICATE) ==
          oid('301a301830160414') + hashlib.sha1(embedded).digest(), 'RSA certificate identifier')
+    tokens.in_order(attributes[1], 'RSA attribute order')
+    tokens.values_in_order(value, 'RSA attribute order', 'RSA attribute order')
     need(rsa_valid(signer['key'], b'\x31' + attributes[2][1:], signature[1]), 'RSA signature')
 
-    before = (INTEGER, OID, SEQUENCE, INTEGER, GENERALIZED_TIME, SEQUENCE, BOOLEAN)
-    info = parts(parts(content, form, (SEQUENCE,))[0][1], form,
-                 (*before, CONTEXT_0), (*before, INTEGER, CONTEXT_0))
-    need(info[5][1] == oid('020101'), form)
-    nonce = info[7][2] if len(info) == 9 else None
-    imprint = oid('300d') + SHA256 + NULL + b'\x04\x20' + hashlib.sha256(covered).digest()
-    need(info[2][1] == imprint, 'RSA imprint')
-
+    info, nonce = tst_info(content, covered)
     asked = {tag: whole for tag, _, whole in check_request(request)}
     need(asked[SEQUENCE] == info[2][2], 'imprint of the request')
     need(asked.get('nonce') in (None, nonce), 'nonce of the request')
     need(asked.get(OID) in (None, info[1][2]), 'policy of the request')
     created = tokens.generalized_time(info[4][1])
     return {'genTimeMicros': created, 'latest': created + 1000000, 'certificate': embedded,
-            'key': (signer['algorithm'], signer['key']),
+            'key': (RSA, signer['key']),
             'ends': [signer['validity'][1], root['validity'][1]]}
 
 

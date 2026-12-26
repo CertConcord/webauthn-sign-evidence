@@ -5,6 +5,7 @@ import {readFileSync} from 'node:fs';
 import test from 'node:test';
 import {fileURLToPath} from 'node:url';
 import {checkFixedToken, elements} from './fixed-timestamp-token.mjs';
+import {present} from './superseded.mjs';
 
 const read = name => readFileSync(new URL('../vectors/' + name, import.meta.url));
 const vector = JSON.parse(read('timestamp-certificate-form.json'));
@@ -18,7 +19,8 @@ const errors = {'root-form': 'root certificate form', 'signer-form': 'signer cer
   'certificate-chain': 'certificate chain', 'message-digest': 'message digest',
   'gen-time': 'genTime'};
 const refused = (check, rule) =>
-  assert.throws(check, ({message}) => message.split('\n')[0] === errors[rule]);
+  assert.throws(check, ({message}) =>
+    message.split('\n')[0] === (rule === 'attribute-values' ? 'attribute values' : errors[rule]));
 
 function changed(changes) {
   let bytes = stored;
@@ -37,7 +39,7 @@ test('the vector states synthetic times, its root and a rule for each result', (
 });
 
 test('a token is read only under a root of the stated form', async context => {
-  for (const {id, changes, expected, validity} of vector.roots)
+  for (const {id, changes, expected, validity} of present('timestamp-certificate-form.json', 'roots', vector.roots))
     await context.test(id, () => {
       const check = () => checkFixedToken(token, operation, changed(changes));
       if (expected !== 'read') return refused(check, expected);
@@ -49,7 +51,8 @@ test('a token is read only under a root of the stated form', async context => {
 });
 
 test('a token is read only with a signer certificate of the stated form', async context => {
-  for (const {id, token: name, root, expected} of vector.cases)
+  for (const {id, token: name, root, expected} of
+      present('timestamp-certificate-form.json', 'cases', vector.cases))
     await context.test(id, () => {
       const {genTime, tokenDerBase64} = vector.tokens[name];
       const check = () => checkFixedToken(base64(tokenDerBase64), operation,

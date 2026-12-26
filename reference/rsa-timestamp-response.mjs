@@ -1,6 +1,7 @@
 // Shared by the tests that read the RSA timestamp responses; no reference module imports it.
-import {X509Certificate, createHash, verify} from 'node:crypto';
-import {checkPurpose, elements, integer, timeMicros} from './fixed-timestamp-token.mjs';
+import {X509Certificate, createHash, createPublicKey, verify} from 'node:crypto';
+import {certificateForm, checkAlgorithmProtection, checkPurpose, checkValueCounts, elements,
+  inOrder, integer, timeMicros} from './fixed-timestamp-token.mjs';
 
 const digest = (algorithm, value) => createHash(algorithm).update(value).digest('hex');
 const rawHex = node => node.raw.toString('hex');
@@ -38,10 +39,40 @@ function fields(bytes, rule, ...tags) {
   return found;
 }
 
+// An authority key identifier names the key of the issuer. If the certificate has one and the
+// root has a subject key identifier, the two must be the same.
+export const sameKeyIdentifier = ({authorityKey}, {subjectKey}) =>
+  !authorityKey || !subjectKey || authorityKey.equals(subjectKey);
+
+// The certificate, which the root has issued. Both must have the form that the draft gives.
+function issued(certificate, root) {
+  const [signerForm, rootForm] =
+    [certificate, root].map(bytes => certificateForm(bytes, {rsa: true}));
+  must(rootForm.signsCertificates && signerForm.issuer.equals(rootForm.subject) &&
+    sameKeyIdentifier(signerForm, rootForm));
+  const key = createPublicKey({key: rootForm.publicKey, format: 'der', type: 'spki'});
+  must(verify('sha256', signerForm.signed, key, signerForm.signature));
+  return new X509Certificate(certificate);
+}
+
+// Reads the TSTInfo of an RSA token over the covered bytes. A test can call it without a signature.
+export function readRsaTstInfo(bytes, covered) {
+  const [tstInfo] = fields(bytes, 'token-form', 0x30);
+  const [version, policy, imprint, , genTime, accuracy, , nonce] =
+    fields(tstInfo.content, 'token-form', 0x02, 0x06, 0x30, 0x02, 0x18, 0x30, 0x01, [0x02], 0xa0);
+  // RFC 3161 section 2.4.2 defines only version 1.
+  must(rawHex(version) === '020101', 'token-form');
+  must(rawHex(accuracy) === '3003020101', 'token-form');
+  const micros = attempt('token-form', () => timeMicros(genTime.content.toString('latin1')));
+  must(rawHex(imprint) === `3031300d${SHA256}05000420` + digest('sha256', covered), 'imprint');
+  return {policy, imprint, nonce, micros};
+}
+
 // Reads one of the stored RSA responses, or a changed copy, by the rules in the draft. An
-// error has the name of the first rule that fails. This is no general RFC 3161 verifier: it
-// returns the certificate of the signer, but compares no time with its validity period and
-// does not read its revocation.
+// error has the name of the first rule that fails. The root is the DER bytes of the certificate
+// that the caller has configured, so that also bytes after it are seen. This is no general RFC
+// 3161 verifier: it returns the certificate of the signer, but compares no time with its
+// validity period and does not read its revocation.
 export function readRsaResponse({response, request, covered, root}) {
   const [reply] = fields(response, 'response-form', 0x30);
   const [info, token] = fields(reply.content, 'response-form', 0x30, [0x30]);
@@ -53,8 +84,10 @@ export function readRsaResponse({response, request, covered, root}) {
   const [type, wrapped] = fields(token.content, 'token-form', 0x06, 0xa0);
   must(rawHex(type) === SIGNED_DATA, 'token-form');
   const [signed] = fields(wrapped.content, 'token-form', 0x30);
-  const [, , encapsulated, certificates, signers] =
+  const [dataVersion, , encapsulated, certificates, signers] =
     fields(signed.content, 'token-form', 0x02, 0x31, 0x30, 0xa0, 0x31);
+  // RFC 5652 section 5.1: 3 for content that is not id-data
+  must(rawHex(dataVersion) === '020103', 'token-form');
   const [contentType, content] = fields(encapsulated.content, 'token-form', 0x06, 0xa0);
   must(rawHex(contentType) === TST_INFO, 'token-form');
   const [{content: signedContent}] = fields(content.content, 'token-form', 0x04);
@@ -65,8 +98,10 @@ export function readRsaResponse({response, request, covered, root}) {
   if (signedFields[0]?.tag === 0xa0) signedFields.shift();
   must(signedFields.length >= 6, 'token-form');
   const [signerInfo] = fields(signers.content, 'token-form', 0x30);
-  const [, name, digestAlgorithm, attributes, signatureAlgorithm, signature] =
+  const [signerVersion, name, digestAlgorithm, attributes, signatureAlgorithm, signature] =
     fields(signerInfo.content, 'token-form', 0x02, 0x30, 0x30, 0xa0, 0x30, 0x04);
+  // RFC 5652 section 5.3: 1 for a signer named by issuer and serial number
+  must(rawHex(signerVersion) === '020101', 'token-form');
 
   must([`300d${SHA256}0500`, `300b${SHA256}`].includes(rawHex(digestAlgorithm)),
     'signer-algorithm');
@@ -76,13 +111,8 @@ export function readRsaResponse({response, request, covered, root}) {
   must(name.content.equals(Buffer.concat([issuer.raw, serialNumber.raw])), 'signer-name');
   // Before the chain, so that changed copies of the stored certificate can test this rule.
   attempt('certificate-purpose',
-    () => checkPurpose(Buffer.concat(signedFields.slice(6).map(node => node.raw))));
-  const signer = attempt('certificate-chain', () => {
-    const read = new X509Certificate(certificate.raw);
-    must([read, root].every(({publicKey}) => publicKey.asymmetricKeyType === 'rsa') &&
-      root.ca && read.checkIssued(root) && read.verify(root.publicKey));
-    return read;
-  });
+    () => checkPurpose(Buffer.concat(signedFields.slice(6).map(node => node.raw)), {rsa: true}));
+  const signer = attempt('certificate-chain', () => issued(certificate.raw, root));
 
   const list = attempt('signed-attributes', () => elements(attributes.content)).map(node => {
     const [attribute] = fields(node.raw, 'signed-attributes', 0x30);
@@ -92,23 +122,26 @@ export function readRsaResponse({response, request, covered, root}) {
   must(values.size === list.length, 'signed-attributes');
   must(values.get(CONTENT_TYPE) === TST_INFO, 'signed-attributes');
   must(values.has(MESSAGE_DIGEST), 'signed-attributes');
+  attempt('signed-attributes', () => {
+    const contents = new Map(list.map(([key, set]) => [rawHex(key), set.content]));
+    checkValueCounts(contents);
+    checkAlgorithmProtection(contents, digestAlgorithm, signatureAlgorithm);
+  });
   must(values.get(MESSAGE_DIGEST) === '0420' + digest('sha256', signedContent), 'message-digest');
   // SigningCertificate with one ESSCertID that holds only the SHA-1 value (RFC 2634). The
   // value names the certificate; it is no evidence for it.
   must(values.get(SIGNING_CERTIFICATE) === '301a301830160414' + digest('sha1', certificate.raw),
     'certificate-identifier');
+  // Before the signature, so that changed copies of a stored response can test this rule.
+  must(inOrder(elements(attributes.content)), 'attribute-order');
+  for (const [, set] of list)
+    must(attempt('attribute-order', () => inOrder(elements(set.content))), 'attribute-order');
   // RFC 5652 section 5.4: the signed bytes carry the SET OF tag, not [0].
   const signedBytes = Buffer.from(attributes.raw);
   signedBytes[0] = 0x31;
   must(verify('sha256', signedBytes, signer.publicKey, signature.content), 'signature');
 
-  // These bytes are under the signature, so no case has another form of them.
-  const [tstInfo] = fields(signedContent, 'token-form', 0x30);
-  const [, policy, imprint, , genTime, accuracy, , nonce] =
-    fields(tstInfo.content, 'token-form', 0x02, 0x06, 0x30, 0x02, 0x18, 0x30, 0x01, [0x02], 0xa0);
-  must(rawHex(accuracy) === '3003020101', 'token-form');
-  const micros = attempt('token-form', () => timeMicros(genTime.content.toString('latin1')));
-  must(rawHex(imprint) === `3031300d${SHA256}05000420` + digest('sha256', covered), 'imprint');
+  const {policy, imprint, nonce, micros} = readRsaTstInfo(signedContent, covered);
 
   const [asked] = fields(request, 'request-form', 0x30);
   const [version, askedImprint, askedPolicy, askedNonce, certReq] =

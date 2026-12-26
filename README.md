@@ -86,11 +86,23 @@ The [signer certificate vector](vectors/timestamp-signer-certificate.json) tests
 
 The [certificate form vector](vectors/timestamp-certificate-form.json) tests the form of the two certificates of an ML-DSA-87 timestamp token. The readers here refuse the key identifiers that the certificates of TSAs in use usually have, so they read synthetic tokens only.
 
+The [RSA root form vector](vectors/rsa-timestamp-root-form.json) tests the same for an RSA timestamp response, whose stored certificates have these key identifiers. It holds changed copies of the root that the caller configures, such as one with bytes after it or with a key that may not sign certificates.
+
 The [certificate purpose vector](vectors/timestamp-certificate-purpose.json) tests that the certificate of a timestamp token is one for timestamping only. Without this rule, the holder of any other certificate from the same root could sign a token that counts. The RSA cases are changed copies of the stored responses.
+
+The [critical extension vector](vectors/timestamp-certificate-critical-extension.json) tests that a token does not count if the certificate of its signer or its root has a critical extension that the readers do not process. It also lists four results of earlier vectors that this rule changes.
+
+The [key usage vector](vectors/timestamp-certificate-key-usage.json) tests that a token does not count if the certificate of its signer has the key usage bit for certificate signing without the CA flag, or if an ML-DSA-87 certificate has a key usage bit that RFC 9881 forbids.
+
+The [key usage encoding vector](vectors/timestamp-key-usage-encoding.json) tests that a token does not count if the key usage of its signer or its root has zero bits at the end, which DER leaves out. A revoked certificate with such a key usage still limits the tokens under its key.
+
+The [signed attribute vector](vectors/timestamp-signed-attributes.json) tests that a token does not count if a signed attribute is repeated, if its signing time or algorithm protection has not exactly one value, or if the algorithm protection states other algorithms than those of the signer.
+
+The [token version vector](vectors/timestamp-token-versions.json) tests that a token does not count if one of its three versions is not the one that RFC 5652 or RFC 3161 gives, or if its signed attributes, or the values of one of them, are not whole DER elements in the order of DER.
 
 The [RSA response vector](vectors/rsa-timestamp-response.json) tests what an RSA timestamp response needs before its token counts: a granted status, a token of the stored form, an identifier that names its certificate, and the imprint, nonce and policy of the retained request. It holds only stored responses and changed copies, so it has no validly signed token of another form.
 
-The [covered record form vector](vectors/covered-record-form.json) tests that a covered JSON record can be read in only one way. A record with a repeated member name covers nothing, because JSON parsers differ in which of the two values they keep.
+The [covered record form vector](vectors/covered-record-form.json) tests that a covered JSON record can be read in only one way. A record with a repeated member name covers nothing, because JSON parsers differ in which of the two values they keep. The [record reader boundary vector](vectors/record-reader-boundaries.json) adds the limit of 64 levels of nesting, long members and values of another type.
 
 The [timestamp token form vector](vectors/timestamp-token-form.json) holds validly signed tokens that the test reader refuses for their form, such as a `genTime` on February 30, a repeated accuracy field, bytes after the signed content and a repeated signed attribute. The reader reads the tokens of this package only and is not a general RFC 3161 verifier.
 
@@ -125,7 +137,7 @@ Run with Node.js 24.15 or later and OpenSSL 3.x on `PATH`:
     npm run check
     npm test
 
-With Python 3, a second reader compares its results with twenty-six of the vectors by the text of the draft:
+With Python 3, a second reader compares its results with thirty-three of the vectors by the text of the draft:
 
     python3 tools/second-reader/compare.py
 

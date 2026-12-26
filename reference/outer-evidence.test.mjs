@@ -317,3 +317,10 @@ test('malformed outer encoding does not silently alter retained bytes', () => {
   assert.throws(() => restoreSyntheticOuterEvidence(
     Buffer.concat([Buffer.from('efbbbf', 'hex'), withLog.serializeBytes()])), /BOM/);
 });
+
+test('a damaged string is a TypeError in a name and in a value', () => {
+  for (const text of ['"a', '"\\x"', '"\\u12"', '"\n"', '"\\"'])
+    for (const raw of [`{"format":${text}`, `{${text}`])
+      assert.throws(() => restoreSyntheticOuterEvidence(Buffer.from(raw)),
+        {name: 'TypeError', message: 'Expected JSON string'}, raw);
+});

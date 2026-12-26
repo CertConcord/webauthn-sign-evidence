@@ -2,6 +2,45 @@
 
 What changed for consumers of this component, by public snapshot, newest first.
 
+## Draft 01 snapshot: versions and DER encoding of timestamp tokens
+
+- Before, the readers accepted any version of `SignedData`, `SignerInfo` and `TSTInfo` in a timestamp token, and the draft said that they do not read them. RFC 5652 sections 5.1 and 5.3 require 3 and 1 for these tokens, and RFC 3161 defines only version 1 of `TSTInfo`. Now an ML-DSA-87 or RSA token with another version does not count.
+- Before, a token counted if its signature was valid over signed attributes that are not in the order of DER, which RFC 5652 section 5.3 requires. Now it does not count. For an RSA response this is the new rule `attribute-order`, between `certificate-identifier` and `signature`.
+- Before, the readers did not check the values of an attribute whose type they do not know, so a token counted with values that are not DER or are not in order. Now the values of each attribute are whole DER elements in the order of their bytes. An RSA response without this fails `attribute-order`.
+- Before, the draft accepted zero bits at the end of a key usage, although DER leaves them out. Now a token does not count if the certificate of its signer or its root has them. A revocation of such a certificate still applies to the tokens under its key.
+- The set of digest algorithms is still not checked. The draft now gives the reason: RFC 5652 lets an implementation accept a signer whose digest algorithm is not in it.
+- `readRsaTstInfo` in `reference/rsa-timestamp-response.mjs` is new. It reads the `TSTInfo` of an RSA token without a signature, for the tests.
+- 13 results in `rsa` of `timestamp-signed-attributes.json` change from `signature` to `attribute-order`. Seven results change from accepted to refused: two in `cases` of the same vector, one each in `cases` and `roots` of `timestamp-certificate-form.json`, and one each in `forms` of `timestamp-certificate-purpose.json`, `forms` of `timestamp-certificate-key-usage.json` and `roots` of `rsa-timestamp-root-form.json`. The bytes of these vectors do not change. All other results of the earlier vectors are the same.
+- Before, the second reader took the record that the first item of a chain names, and not the operation, as what the first token covers. No earlier vector has such a chain. Now it takes the operation, as the reference reader does.
+- `vectors/timestamp-token-versions.json` is new: 104 cases, and the list `superseded` with 16 of the changed results.
+- `vectors/timestamp-key-usage-encoding.json` is new: 56 cases, and the list `superseded` with the other four.
+- The second reader now compares 2338 cases of thirty-three vectors.
+
+## Draft 01 snapshot: critical extensions, RSA certificates and signed attributes
+
+- Before, the readers of the ML-DSA-87 and RSA timestamp tokens accepted a certificate with a critical extension that they do not know, and the draft said so. RFC 5280 section 4.2 requires a system to reject such a certificate. Now a token does not count if the certificate of its signer or its root has a critical extension that the readers do not process. An unknown extension that is not critical is still accepted.
+- Two rules of this component go with it. A root with a critical extended key usage is refused, because the readers do not apply the purposes of a root, and so is an RSA certificate with a critical key identifier.
+- Four results of two earlier vectors change by this rule: `unknown-critical-extension` in `forms` and `cases` and `rsa-unknown-critical-extension` in `rsa` of `timestamp-certificate-purpose.json`, and `extension-unknown-and-critical` in `roots` of `timestamp-certificate-form.json`. The RSA case was refused before too, under another rule. The bytes of the vectors do not change.
+- `vectors/timestamp-certificate-critical-extension.json` is new: 78 cases of extensions that are critical or not, and the list `superseded` with the four changed results.
+- Before, the reader of the RSA timestamp responses left the form of both certificates to the certificate parser of Node.js. It counted a response under a root with bytes after it, with another version or with a time in a wrong form. Now the draft gives the form of both certificates, and the reader refuses any other under the rule `certificate-chain`. 65 inputs of the new vector `rsa-timestamp-root-form.json` were read before and are refused now, all with a changed root, which only the caller supplies; none changes the other way.
+- `readRsaResponse` in `reference/rsa-timestamp-response.mjs`, which only the tests import, now takes `root` as the DER bytes of the certificate and no longer as an `X509Certificate`. A root that cannot be read is now refused by the reader.
+- The reader now refuses an RSA certificate with name constraints, certificate policies or another extension under `2.5.29` that the draft does not list.
+- The draft now states that also the second reader leaves some values of an ML-DSA-87 token unread, as before.
+- `vectors/rsa-timestamp-root-form.json` is new: 258 changed copies of the RSA root, 32 of which are accepted, eight pairs of key identifiers and three changed responses. No signature was made for it.
+- The second reader now compares 2178 cases of thirty-one vectors.
+- Before, the readers counted an ML-DSA-87 token whose signing-time or algorithm protection attribute has no value, more than one or a damaged one, and they did not read the algorithm protection. RFC 5652 section 11.3 and RFC 6211 section 2 require one value. RFC 6211 section 3.1 requires that the algorithms in the attribute are those of the signer. Now a token that breaks one of these rules does not count. A token without the attribute still counts.
+- The readers know the algorithm protection attribute under two identifiers: 1.2.840.113549.1.9.52, which RFC 6211 prints, and 1.2.840.113549.1.9.16.2.52, which IANA registers.
+- `vectors/timestamp-signed-attributes.json` is new: 79 ML-DSA-87 tokens, 54 of which counted before and are refused now, and 83 changed copies of the RSA response. 54 of these were refused before under the rule `signature` and are refused now under `signed-attributes`. Its list `superseded` has one result of an earlier vector that changes in the same way: `rsa-signing-time-with-a-damaged-length` in `rsa` of `timestamp-certificate-purpose.json`. The bytes of that vector do not change.
+- Correction: the draft said that only RFC 5652 forbids a repeated signed attribute, for three types, and that it is a rule of this component for every other type. RFC 5035 forbids it too for the certificate identifier, and RFC 6211 for the algorithm protection attribute. The readers refuse every repeated type, as before.
+- Before, the draft gave no limit on the nesting of a covered JSON record, and the two readers failed at different depths. Now a record with more than 64 levels covers nothing. The deepest record in the earlier vectors has four.
+- Before, the reference readers ended in a `RangeError` for a covered record or an outer record with a member of several million characters, and for a proof artifact with several thousand levels. Now they read the long member and refuse the artifact.
+- The second reader now refuses inputs that it read before or on which it failed: an integer in the place of a hex or base64 value, another value in the place of an object, an unknown signature scheme or a missing key in a log policy, and an entry index such as `2.0`. The reference readers refused them before. It now restores a proof artifact with an empty member, as the reference reader does.
+- `vectors/record-reader-boundaries.json` is new: 128 changed records, proof artifacts and log policies. No signature was made for it.
+- Before, the readers counted an ML-DSA-87 token whose signer certificate has a key usage bit for key establishment or encryption, which RFC 9881 section 5 forbids, or the bit `keyCertSign` without the CA flag, which RFC 5280 sections 4.2.1.3 and 4.2.1.9 forbid. Now they refuse it. The reader of the RSA responses now refuses `keyCertSign` without the CA flag too. It does not check the bits of RFC 9881, which is not about RSA keys. The rules for the root do not change.
+- Two results of an earlier vector change by this rule: `digital-signature-and-decipher-only` and `digital-signature-and-certificate-signing` in `forms` of `timestamp-certificate-purpose.json`. The bytes of that vector do not change.
+- `vectors/timestamp-certificate-key-usage.json` is new: 59 cases, and the list `superseded` with the two changed results.
+- All other results of the earlier vectors are the same.
+
 ## Draft 01 snapshot: input forms and times of log checkpoints
 
 - Before, the log verifier read a signature line whose key name has U+0085, and refused one with U+FEFF; now it refuses U+0085 and reads U+FEFF. It takes "Unicode space" as the Unicode property `White_Space`.

@@ -1,12 +1,12 @@
 import {createHash} from 'node:crypto';
 import {types} from 'node:util';
+import {stringEnd} from './json-text.mjs';
 
 const format = 'synthetic-outer-evidence-byte-record-v1';
 const keys = ['format', 'compactJwsBase64', 'timestampRequestDerBase64',
   'timestampResponseDerBase64', 'unverifiedLogArtifactBase64'];
 const strictUtf8 = new TextDecoder('utf-8', {fatal: true});
 const sha256 = value => createHash('sha256').update(value).digest('hex');
-const jsonString = /"(?:[^"\\\x00-\x1f]|\\(?:["\\/bfnrt]|u[0-9a-fA-F]{4}))*"/y;
 const byteViewPrototype = Object.getPrototypeOf(Uint8Array.prototype);
 const nativeByteLength = Object.getOwnPropertyDescriptor(
   byteViewPrototype, 'byteLength').get;
@@ -45,9 +45,9 @@ function copyBytes(value, name) {
 
 function decodeBase64(value, name, optional = false) {
   if (optional && value === null) return null;
-  if (typeof value !== 'string' || value.length === 0 ||
-      !/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(value))
+  if (typeof value !== 'string')
     throw new TypeError(`${name} requires canonical base64 bytes`);
+  // Only the canonical form of the decoded bytes gives the same text again.
   const decoded = Buffer.from(value, 'base64');
   if (decoded.length === 0 || decoded.toString('base64') !== value)
     throw new TypeError(`${name} requires canonical base64 bytes`);
@@ -63,11 +63,14 @@ function assertUniqueOuterFields(raw) {
            raw[index] === '\n' || raw[index] === '\r') index++;
   };
   const readString = () => {
-    jsonString.lastIndex = index;
-    const match = jsonString.exec(raw);
-    if (match === null) throw new TypeError('Expected JSON string');
-    index = jsonString.lastIndex;
-    return JSON.parse(match[0]);
+    if (raw[index] !== '"') throw new TypeError('Expected JSON string');
+    const start = index;
+    index = stringEnd(raw, start);
+    try {
+      return JSON.parse(raw.slice(start, index));
+    } catch (cause) {
+      throw new TypeError('Expected JSON string', {cause});
+    }
   };
   const expect = character => {
     if (raw[index] !== character) throw new TypeError('Unexpected outer record syntax');

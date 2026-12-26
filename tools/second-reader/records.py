@@ -6,7 +6,7 @@ import base64
 import json
 import re
 
-from reader import Refused, need
+from reader import Refused, check_depth, need
 
 
 def unique(pairs):
@@ -25,9 +25,10 @@ def covered_record(raw):
     except UnicodeDecodeError:
         raise Refused('UTF-8 of a record') from None
     need(not text.startswith('\ufeff'), 'start of a record')
-    try:
+    check_depth(text)
+    try:  # No caller uses a number, and int() has a limit on the digits.
         value = json.loads(text, object_pairs_hook=unique,
-                           parse_constant=no_constant, parse_int=str)
+                           parse_constant=no_constant, parse_int=float)
     except ValueError:
         raise Refused('JSON of a record') from None
     need(isinstance(value, dict), 'object of a record')
@@ -57,7 +58,8 @@ def with_format(raw, name):
 def operation_record(raw):
     """The signature, the public key and the signed content, in hex."""
     record = covered_record(raw)
-    key, signed = record.get('keyGeneration', {}), record.get('signingOperation', {})
+    key, signed = (value if isinstance(value, dict) else {} for value in
+                   (record.get('keyGeneration'), record.get('signingOperation')))
     return [hex_value(signed.get('signatureHex')), hex_value(key.get('cosePublicKeyHex')),
             hex_value(signed.get('tbsHex'))]
 

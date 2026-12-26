@@ -119,6 +119,14 @@ assert.deepEqual([...new Set(formedRecords.flat().flatMap(item => item.rule ?? [
   Object.keys(recordForm.rules).sort());
 for (const {expected, rule} of formedRecords.flat())
   assert.equal(expected, rule ? 'covers-nothing' : 'covers');
+const boundaries = json('vectors/record-reader-boundaries.json');
+const boundaryGroups = [boundaries.records, boundaries.outer, boundaries.artifacts,
+  boundaries.empty, boundaries.policies];
+assert.deepEqual(boundaryGroups.map(list => new Set(list.map(item => item.id)).size), [58, 20, 19, 3, 28]);
+assert.deepEqual([...new Set(boundaryGroups.flat().map(item => item.expected))].sort(),
+  ['read', ...Object.keys(boundaries.rules)].sort());
+for (const item of boundaryGroups.flat())
+  assert(item.document === undefined || Object.hasOwn(boundaries.documents, item.document), item.id);
 const inputForm = json('vectors/input-form-rejections.json');
 assert.equal(inputForm.privateKeysPublic, true);
 const inputGroups = Object.values(inputForm).filter(Array.isArray);
@@ -206,6 +214,48 @@ assert.deepEqual([certificateForm.roots, certificateForm.cases]
   .map(list => new Set(list.map(item => item.id)).size), [196, 11]);
 for (const rule of Object.keys(certificateForm.rules))
   assert([...certificateForm.roots, ...certificateForm.cases].some(item => item.expected === rule));
+const rsaRootForm = json('vectors/rsa-timestamp-root-form.json');
+assert.deepEqual([rsaRootForm.issuedByTsa, rsaRootForm.signaturesMadeForThisVector], [false, false]);
+const rsaRootCases = [rsaRootForm.roots, rsaRootForm.pairs, rsaRootForm.responses];
+assert.deepEqual(rsaRootCases.map(list => new Set(list.map(item => item.id)).size), [258, 8, 3]);
+for (const condition of Object.keys(rsaRootForm.conditions))
+  assert(rsaRootCases.flat().some(item => item.condition === condition));
+const critical = json('vectors/timestamp-certificate-critical-extension.json');
+assert.deepEqual([critical.issuedByTsa, critical.timesAreSynthetic], [false, true]);
+const criticalCases = [critical.cases, critical.chains, critical.forms, critical.rsaRoots,
+  critical.rsaResponses];
+assert.deepEqual(criticalCases.map(list => new Set(list.map(item => item.id)).size), [27, 5, 18, 16, 12]);
+for (const rule of Object.keys(critical.rules))
+  assert(criticalCases.flat().some(item => item.expected === rule));
+const signedAttributes = json('vectors/timestamp-signed-attributes.json');
+assert.deepEqual([signedAttributes.issuedByTsa, signedAttributes.timesAreSynthetic], [false, true]);
+const attributeCases = [signedAttributes.cases, signedAttributes.rsa];
+assert.deepEqual(attributeCases.map(list => new Set(list.map(item => item.id)).size), [79, 83]);
+for (const rule of Object.keys(signedAttributes.rules))
+  assert(attributeCases.flat().some(item => item.expected === rule));
+const keyUsage = json('vectors/timestamp-certificate-key-usage.json');
+assert.deepEqual([keyUsage.issuedByTsa, keyUsage.timesAreSynthetic], [false, true]);
+const keyUsageCases = [keyUsage.forms, keyUsage.cases, keyUsage.chains, keyUsage.rsa];
+assert.deepEqual(keyUsageCases.map(list => new Set(list.map(item => item.id)).size), [34, 6, 3, 16]);
+for (const rule of Object.keys(keyUsage.rules))
+  assert(keyUsageCases.flat().some(item => item.expected === rule));
+const usageEncoding = json('vectors/timestamp-key-usage-encoding.json');
+assert.deepEqual([usageEncoding.issuedByTsa, usageEncoding.timesAreSynthetic], [false, true]);
+const encodingCases = [usageEncoding.forms, usageEncoding.cases, usageEncoding.chains, usageEncoding.roots,
+  usageEncoding.rsaRoots, usageEncoding.rsa];
+assert.deepEqual(encodingCases.map(list => new Set(list.map(item => item.id)).size), [18, 5, 4, 7, 6, 16]);
+for (const rule of Object.keys(usageEncoding.rules))
+  assert(encodingCases.flat().some(item => item.expected === rule));
+const tokenVersions = json('vectors/timestamp-token-versions.json');
+assert.deepEqual([tokenVersions.issuedByTsa, tokenVersions.timesAreSynthetic], [false, true]);
+const versionCases = [tokenVersions.cases, tokenVersions.changed, tokenVersions.chains,
+  tokenVersions.firstLinks, tokenVersions.rsa, tokenVersions.rsaTstInfos];
+assert.deepEqual(versionCases.map(list => new Set(list.map(item => item.id)).size), [37, 17, 4, 2, 37, 7]);
+for (const rule of Object.keys(tokenVersions.rules))
+  assert(versionCases.flat().some(item => item.expected === rule));
+for (const {vector, group, id, stated} of [...critical.superseded, ...signedAttributes.superseded,
+  ...keyUsage.superseded, ...tokenVersions.superseded, ...usageEncoding.superseded])
+  assert.equal(json('vectors/' + vector)[group].find(item => item.id === id).expected, stated);
 const timed = json('vectors/classical-evidence-at-a-validation-time.json');
 assert.deepEqual([timed.issuedByTsa, timed.timesAreSynthetic], [false, true]);
 assert.deepEqual([timed.firstToken, timed.checkpoints].map(list => new Set(list.map(item => item.id)).size), [26, 20]);

@@ -2,7 +2,7 @@
 
 The section "Form of the timestamp tokens that the tests read" gives the form, and RFC 3161,
 RFC 5652 and RFC 5280 the encoding. This is no general verifier: like the test reader it leaves
-the policy, the version and serial numbers of a token and the nonce value unread. responses.py
+the policy, the serial number of a token and the nonce value unread. responses.py
 reads the RSA responses.
 """
 import base64
@@ -18,10 +18,16 @@ TST_INFO = oid('2a864886f70d0109100104')
 CONTENT_TYPE = oid('2a864886f70d010903')
 MESSAGE_DIGEST = oid('2a864886f70d010904')
 SIGNING_CERTIFICATE = oid('2a864886f70d010910020c')
+SIGNING_TIME = oid('2a864886f70d010905')
+# The identifier that RFC 6211 prints, and the one that IANA registers
+ALGORITHM_PROTECTION = oid('2a864886f70d010934'), oid('2a864886f70d0109100234')
 SIGNING_CERTIFICATE_V2 = oid('2a864886f70d010910022f')
 BASIC_CONSTRAINTS = oid('551d13')
 KEY_USAGE = oid('551d0f')
 EXTENDED_KEY_USAGE = oid('551d25')
+PROCESSED = (BASIC_CONSTRAINTS, KEY_USAGE, EXTENDED_KEY_USAGE)
+SUBJECT_KEY_IDENTIFIER = oid('551d0e')
+AUTHORITY_KEY_IDENTIFIER = oid('551d23')
 TIMESTAMPING = oid('2b06010505070308')
 SHA512 = oid('0609608648016503040203')
 ML_DSA_87 = oid('0609608648016503040313')
@@ -30,6 +36,8 @@ TRUE = b'\x01\x01\xff'
 CERTIFICATE_EXTENSIONS = oid('551d')
 ALGORITHM = oid('300b') + ML_DSA_87
 PUBLIC_KEY = oid('30820a32') + ALGORITHM + oid('03820a2100')
+RSA_SIGNING = oid('300d06092a864886f70d01010b0500')
+RSA_KEY = oid('300d06092a864886f70d0101010500')
 EPOCH = datetime.datetime(1970, 1, 1)
 
 
@@ -106,8 +114,11 @@ def extension_values(listed, identifier, reason):
     return values
 
 
-def for_timestamping(after_key):
-    """The certificate with these bytes after its public key is one for timestamping."""
+def for_timestamping(after_key, rsa=False):
+    """The certificate with these bytes after its public key is one for timestamping.
+
+    The bits that RFC 9881 section 5 forbids are not checked for an RSA signer.
+    """
     reason = 'certificate purpose'
     try:
         fields = [content for tag, content, _ in elements(after_key) if tag == 0xa3]
@@ -116,6 +127,9 @@ def for_timestamping(after_key):
         purposes = extension_values(listed, EXTENDED_KEY_USAGE, reason)
         need(len(purposes) == 1 and purposes[0][1], reason)
         need(only(only(purposes[0][0], SEQUENCE, reason), OID, reason) == TIMESTAMPING, reason)
+        for _, content, _ in listed:  # An extension that is not processed has no critical flag.
+            kind, *held = elements(content)
+            need(kind[:2] in [(OID, known) for known in PROCESSED] or len(held) == 1, reason)
         reason = 'certificate key usage'
         usages = extension_values(listed, KEY_USAGE, reason)
         need(len(usages) <= 1, reason)
@@ -123,7 +137,16 @@ def for_timestamping(after_key):
             bits = only(value, BITS, reason)
             need(len(bits) > 1 and bits[0] < 8, reason)
             need(int.from_bytes(bits[1:], 'big') % (1 << bits[0]) == 0, reason)
+            need(bits[-1] >> bits[0] & 1, reason)  # The last used bit of a list in DER is set.
             need(bits[1] >= 0x40, reason)  # One of the first two bits is set.
+            named = int.from_bytes(bits[1:3].ljust(2, b'\0'), 'big')  # The first bit is the highest.
+            if not rsa:
+                need(not any(named >> 15 - place & 1 for place in (2, 3, 4, 7, 8)), reason)
+            if named >> 15 - 5 & 1:
+                limits = extension_values(listed, BASIC_CONSTRAINTS, reason)
+                need(len(limits) == 1, reason)
+                held = elements(only(limits[0][0], SEQUENCE, reason))
+                need(held and held[0][2] == TRUE, reason)
     except Refused:
         raise Refused(reason) from None
 
@@ -168,21 +191,24 @@ def certificate_name(raw, reason):
                 need(re.fullmatch(rb"[A-Za-z0-9 '()+,\-./:=?]+", value), reason)
 
 
-def may_sign_certificates(content, reason):
-    """Checks the extensions; tells if they are those of a CA that may sign certificates."""
+def read_extensions(content, reason, rsa):
+    """Tells if they are those of a CA that may sign certificates, and the key identifiers."""
+    known = PROCESSED
+    if rsa:
+        known += (SUBJECT_KEY_IDENTIFIER, AUTHORITY_KEY_IDENTIFIER)
     listed = elements(only(content, SEQUENCE, reason))
     need(listed, reason)
-    values = {}
+    values, critical = {}, set()
     for tag, extension, _ in listed:
         need(tag == SEQUENCE, reason)
         kind, *rest = elements(extension)
         identifier = object_identifier(kind, reason)
         need(identifier not in values, reason)
         if len(rest) == 2:
-            need(rest.pop(0)[2] == TRUE, reason)
+            need(rest.pop(0)[2] == TRUE and identifier in PROCESSED, reason)
+            critical.add(identifier)
         need(tags(rest) == [OCTETS], reason)
-        need(identifier in (BASIC_CONSTRAINTS, KEY_USAGE, EXTENDED_KEY_USAGE) or
-             not identifier.startswith(CERTIFICATE_EXTENSIONS), reason)
+        need(identifier in known or not identifier.startswith(CERTIFICATE_EXTENSIONS), reason)
         values[identifier] = rest[0][1]
     is_ca, usage = False, None
     if BASIC_CONSTRAINTS in values:
@@ -193,26 +219,52 @@ def may_sign_certificates(content, reason):
         is_ca = bool(parts)
     if KEY_USAGE in values:
         usage = bits(only(values[KEY_USAGE], BITS, reason), reason)
-        need(any(usage), reason)
+        # DER leaves out the 0 bits at the end of a list of named bits.
+        unused = only(values[KEY_USAGE], BITS, reason)[0]
+        need(usage and usage[-1] >> unused & 1, reason)
     if EXTENDED_KEY_USAGE in values:
         purposes = elements(only(values[EXTENDED_KEY_USAGE], SEQUENCE, reason))
         need(purposes, reason)
         for purpose in purposes:
             object_identifier(purpose, reason)
-    return is_ca and (usage is None or usage[0] & 4 != 0)
+    subject_key = authority_key = None
+    if rsa and SUBJECT_KEY_IDENTIFIER in values:
+        subject_key = only(values[SUBJECT_KEY_IDENTIFIER], OCTETS, reason)
+        need(subject_key, reason)
+    if rsa and AUTHORITY_KEY_IDENTIFIER in values:
+        authority_key = only(only(values[AUTHORITY_KEY_IDENTIFIER], SEQUENCE, reason), 0x80, reason)
+        need(authority_key, reason)
+    # The purposes of a root are not applied, so critical ones are refused.
+    signs = is_ca and EXTENDED_KEY_USAGE not in critical and (usage is None or usage[0] & 4 != 0)
+    return {'signsCertificates': signs,
+            'subjectKey': subject_key, 'authorityKey': authority_key}
 
 
-def token_certificate(raw, reason):
-    """One of the two certificates of an ML-DSA-87 token, in the form that the draft gives."""
+def public_key(raw, reason, rsa):
+    """The key bits of an ML-DSA-87 key, or of an RSA key with two positive integers."""
+    if not rsa:
+        need(raw.startswith(PUBLIC_KEY), reason)
+        return raw[len(PUBLIC_KEY):]
+    algorithm, held = elements(only(raw, SEQUENCE, reason))
+    need(algorithm[2] == RSA_KEY and held[0] == BITS and held[1][:1] == b'\0', reason)
+    numbers = elements(only(held[1][1:], SEQUENCE, reason))
+    need(tags(numbers) == [INTEGER, INTEGER], reason)
+    need(all(whole_number(number, reason) > 0 for _, number, _ in numbers), reason)
+    return held[1][1:]
+
+
+def token_certificate(raw, reason, rsa=False):
+    """One of the two certificates of a token, in the form that the draft gives."""
+    signing = RSA_SIGNING if rsa else ALGORITHM
     try:
         parts = elements(only(raw, SEQUENCE, reason))
-        need(tags(parts) == [SEQUENCE, SEQUENCE, BITS] and parts[1][2] == ALGORITHM and
+        need(tags(parts) == [SEQUENCE, SEQUENCE, BITS] and parts[1][2] == signing and
              parts[2][1][:1] == b'\0', reason)
         fields = elements(parts[0][1])
         need(tags(fields[:7]) == [0xa0, INTEGER, SEQUENCE, SEQUENCE, SEQUENCE, SEQUENCE, SEQUENCE],
              reason)
         version, number, inner, issuer, period, subject, key = (field[2] for field in fields[:7])
-        need(version == oid('a003020102') and inner == ALGORITHM, reason)
+        need(version == oid('a003020102') and inner == signing, reason)
         whole_number(fields[1][1], reason)
         certificate_name(issuer, reason)
         certificate_name(subject, reason)
@@ -220,19 +272,19 @@ def token_certificate(raw, reason):
         need(len(times) == 2, reason)
         validity = [certificate_time(tag, content) for tag, content, _ in times]
         need(all(tag == 0x17 or content >= b'2050' for tag, content, _ in times), reason)
-        need(key.startswith(PUBLIC_KEY), reason)
+        key = public_key(key, reason, rsa)
         others = {tag: content for tag, content, _ in fields[7:]}
         need(tags(fields[7:]) == [tag for tag in (0x81, 0x82, 0xa3) if tag in others], reason)
         for tag in (0x81, 0x82):
             if tag in others:
                 bits(others[tag], reason)
-        signs = 0xa3 in others and may_sign_certificates(others[0xa3], reason)
+        extensions = (read_extensions(others[0xa3], reason, rsa) if 0xa3 in others else
+                      {'signsCertificates': False, 'subjectKey': None, 'authorityKey': None})
     except (Refused, ValueError):
         raise Refused(reason) from None
     return {'signed': parts[0][2], 'signature': parts[2][1][1:], 'issuer': issuer,
             'subject': subject, 'serialNumber': number, 'validity': validity,
-            'key': key[len(PUBLIC_KEY):], 'afterKey': b''.join(field[2] for field in fields[7:]),
-            'signsCertificates': signs}
+            'key': key, 'afterKey': b''.join(field[2] for field in fields[7:]), **extensions}
 
 
 def valid(key, message, signature):
@@ -248,6 +300,48 @@ def signed_attributes(content):
         need(parts[0][1] not in found, 'repeated attribute')
         found[parts[0][1]] = parts[1][1]
     return found
+
+
+def in_order(content, reason):
+    """DER writes the elements of a SET OF in the order of their bytes."""
+    found = [whole for _, _, whole in elements(content)]
+    need(found == sorted(found), reason)
+
+
+def values_in_order(attributes, form, order):
+    """The values of each attribute are whole DER elements in the order of their bytes."""
+    for held in attributes.values():
+        try:
+            elements(held)
+        except Refused:
+            raise Refused(form) from None
+        in_order(held, order)
+
+
+def value_counts(attributes, reason):
+    """A signing time and an algorithm protection have one value."""
+    for kind in (SIGNING_TIME, *ALGORITHM_PROTECTION):
+        try:
+            need(kind not in attributes or len(elements(attributes[kind])) == 1, reason)
+        except Refused:
+            raise Refused(reason) from None
+
+
+def algorithm_protection(attributes, digest, signature, reason):
+    """The attribute names the two algorithms of the signer, and no MAC algorithm."""
+    def algorithm(content):
+        name, *parameters = elements(content)
+        return [name, *([] if parameters == [(0x05, b'', b'\x05\x00')] else parameters)]
+
+    for kind in ALGORITHM_PROTECTION:
+        if kind in attributes:
+            try:
+                stated = elements(only(attributes[kind], SEQUENCE, reason))
+                need(tags(stated) == [SEQUENCE, 0xa1], reason)
+                need(algorithm(stated[0][1]) == algorithm(digest), reason)
+            except (Refused, ValueError):
+                raise Refused(reason) from None
+            need(stated[1][1] == signature, reason)
 
 
 def identifier(content, raw, signer):
@@ -300,6 +394,7 @@ def stated_accuracy(content):
 def tst_info(raw, covered):
     fields = elements(only(raw, SEQUENCE, 'signed content'))
     need(tags(fields[:5]) == [INTEGER, OID, SEQUENCE, INTEGER, 0x18], 'TSTInfo fields')
+    need(fields[0][1] == b'\x01', 'TSTInfo version')
     rest = fields[5:]
     accuracy = rest.pop(0) if tags(rest[:1]) == [SEQUENCE] else None
     need(tags(rest[:1]) != [0x01], 'ordering')
@@ -321,6 +416,7 @@ def token(raw, covered, anchor):
     need(tags(outer) == [OID, 0xa0] and outer[0][1] == SIGNED_DATA, 'token form')
     parts = elements(only(outer[1][1], SEQUENCE, 'token form'))
     need(tags(parts[:3]) == [INTEGER, SET, SEQUENCE], 'token form')
+    need(parts[0][1] == b'\x03', 'signed data version')
     need(0xa1 not in tags(parts), 'CRL field')
     need(tags(parts[3:]) == [0xa0, SET], 'certificates')
     content = elements(parts[2][1])
@@ -337,18 +433,23 @@ def token(raw, covered, anchor):
 
     fields = elements(signers[0][1])
     need(tags(fields[:2]) == [INTEGER, SEQUENCE], 'signer identifier')
+    need(fields[0][1] == b'\x01', 'signer version')
     need(0xa1 not in tags(fields), 'unsigned attributes')
     need(tags(fields[2:]) == [SEQUENCE, 0xa0, SEQUENCE, OCTETS], 'signer form')
     need(fields[2][1] == SHA512, 'signer algorithm')
     need(fields[4][1] == ML_DSA_87, 'signature algorithm')
     need(fields[1][1] == signer['issuer'] + signer['serialNumber'], 'signer name')
     attributes = signed_attributes(fields[3][1])
+    in_order(fields[3][1], 'attribute order')
     need(attributes.get(CONTENT_TYPE) == b'\x06\x0b' + TST_INFO, 'content type attribute')
     need(attributes.get(MESSAGE_DIGEST) == b'\x04\x40' + hashlib.sha512(info).digest(),
          'message digest')
     need(SIGNING_CERTIFICATE_V2 in attributes, 'no certificate identifier')
     need(SIGNING_CERTIFICATE not in attributes, 'certificate identifier form')
     identifier(attributes[SIGNING_CERTIFICATE_V2], certificates[0][2], signer)
+    value_counts(attributes, 'attribute values')
+    algorithm_protection(attributes, fields[2][1], fields[4][1], 'algorithm protection')
+    values_in_order(attributes, 'attribute values', 'attribute order')
     for_timestamping(signer['afterKey'])
     need(valid(signer['key'], b'\x31' + fields[3][2][1:], fields[5][1]), 'token signature')
     return {**tst_info(info, covered), 'validity': [signer['validity'], root['validity']],

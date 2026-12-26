@@ -1,24 +1,28 @@
 // Shared by the tests whose example callers read covered records; no reference module imports it.
 // Every error message is the name of the broken rule. A record that breaks one covers nothing.
+import {jsonMarks, nestedTooDeeply} from './json-text.mjs';
+
 const utf8 = new TextDecoder('utf-8', {fatal: true, ignoreBOM: true});
-// The strings and brackets of a valid JSON text, and whether a colon follows a string.
-const tokens = /"(?:[^"\\]|\\.)*"([ \t\n\r]*:)?|[{}[\]]/g;
+// A string that a colon follows is a name.
+const colon = /[ \t\n\r]*:/y;
 
 function requireUniqueNames(text) {
   const open = [];
-  for (const [token, colon] of text.matchAll(tokens)) {
-    if (token === '{') open.push(new Set());
-    else if (token === '[') open.push(null);
-    else if (token === '}' || token === ']') open.pop();
-    else if (colon) {
-      const name = JSON.parse(token.slice(0, -colon.length));
+  for (const [mark, start, end] of jsonMarks(text)) {
+    colon.lastIndex = end;
+    if (mark === '{') open.push(new Set());
+    else if (mark === '[') open.push(null);
+    else if (mark !== '"') open.pop();
+    else if (colon.test(text)) {
+      const name = JSON.parse(text.slice(start, end));
       if (open.at(-1).has(name)) throw new TypeError('record-repeated-name');
       open.at(-1).add(name);
     }
   }
 }
 
-// One JSON object in UTF-8 whose member names are unique in every object, after escapes.
+// One JSON object in UTF-8, nested at most 64 levels deep, whose member names are unique in
+// every object, after escapes.
 // RFC 8259 says that names should be unique; that a repeated one is refused is a rule of
 // this component. Members that the caller does not use are not limited otherwise.
 export function readCoveredRecord(bytes) {
@@ -29,6 +33,7 @@ export function readCoveredRecord(bytes) {
     throw new TypeError('record-utf-8');
   }
   if (text.startsWith('\ufeff')) throw new TypeError('record-bom');
+  if (nestedTooDeeply(text)) throw new TypeError('record-depth');
   let value;
   try {
     value = JSON.parse(text);

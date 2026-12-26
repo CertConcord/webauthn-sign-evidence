@@ -60,11 +60,41 @@ rsa = load('rsa-timestamp-response.json')
 signer_certificate = load('timestamp-signer-certificate.json')
 purpose = load('timestamp-certificate-purpose.json')
 certificate_form = load('timestamp-certificate-form.json')
+rsa_root_form = load('rsa-timestamp-root-form.json')
+critical = load('timestamp-certificate-critical-extension.json')
+signed_attributes = load('timestamp-signed-attributes.json')
+boundaries = load('record-reader-boundaries.json')
+key_usage = load('timestamp-certificate-key-usage.json')
+token_versions = load('timestamp-token-versions.json')
+usage_encoding = load('timestamp-key-usage-encoding.json')
+
+
+def present(vector, file, group):
+    """The cases with the present result, where the vector states that of an earlier rule."""
+    other = {item['id']: item for item in critical['superseded'] + signed_attributes['superseded']
+             + key_usage['superseded'] + token_versions['superseded']
+             + usage_encoding['superseded']
+             if (item['vector'], item['group']) == (file, group)}
+    listed = {item['id']: item['expected'] for item in vector[group] if item['id'] in other}
+    if listed != {name: item['stated'] for name, item in other.items()}:
+        raise SystemExit(f'{file}: a superseded result is not in the vector')
+    return [{**item, 'expected': other.get(item['id'], item)['expected']}
+            for item in vector[group]]
+
+
+for _group in ('forms', 'cases', 'rsa'):
+    purpose[_group] = present(purpose, 'timestamp-certificate-purpose.json', _group)
+for _group in ('roots', 'cases'):
+    certificate_form[_group] = present(certificate_form, 'timestamp-certificate-form.json', _group)
+for _group in ('cases', 'rsa'):
+    signed_attributes[_group] = present(signed_attributes, 'timestamp-signed-attributes.json', _group)
+key_usage['forms'] = present(key_usage, 'timestamp-certificate-key-usage.json', 'forms')
+rsa_root_form['roots'] = present(rsa_root_form, 'rsa-timestamp-root-form.json', 'roots')
 operation = (VECTORS / 'operation-evidence.json').read_bytes()
 jws = load('optional-jws.json')['compactAscii'].encode('ascii')
 
 KEY = ('origin', 'keyName', 'keyIdHex', 'publicKeyRawHex')
-CASES = 1482
+CASES = 2338
 left_out = None  # The statement of the draft that the second part leaves out.
 
 
@@ -443,13 +473,13 @@ def validity_case(item):
     need(tokens.within_validity(result, accuracy_of_policy), 'certificate validity')
 
 
-def token_chain_case(item):
-    links = [(decode(token_chain['tokens'][link['token']]['tokenDerBase64']),
-              decode(token_chain['recordsBase64'][link['record']])
-              if link.get('record', 'operation') != 'operation' else operation)
-             for link in item['chain']]
-    chain_of_tokens(links, token_chain, item, token_chain['classicalDeadline'],
-                    item['validationTime'])
+def token_chain_case(item, vector=token_chain, deadline='classicalDeadline'):
+    # The first token covers the operation, whatever record its link names.
+    links = [(decode(vector['tokens'][link['token']]['tokenDerBase64']),
+              decode(vector['recordsBase64'][link['record']])
+              if place > 0 and link['record'] != 'operation' else operation)
+             for place, link in enumerate(item['chain'])]
+    chain_of_tokens(links, vector, item, vector[deadline], item['validationTime'])
     return 'counts'
 
 
@@ -679,6 +709,48 @@ def response_case(item):
                        decode(rsa['coveredBase64'][item['covered']]),
                        decode(rsa['rootsDerBase64'][item['root']]))
     return 'counts'
+
+
+FORM_OF_A_ROOT = {'one-certificate', 'signed-fields', 'names-of-the-certificate', 'validity-period',
+                  'extensions'}
+
+
+def rsa_root_form_case(item):
+    """The form alone refuses the root exactly if the stated condition is one of the form."""
+    root = with_changes(decode(rsa['rootsDerBase64']['root']), item['changes'])
+    try:
+        signs = tokens.token_certificate(root, 'form', rsa=True)['signsCertificates']
+    except Refused:
+        signs = None
+    # Only the form of the extensions refuses a root that an earlier rule accepted.
+    condition = item.get('condition', None if item['expected'] == 'read' else 'extensions')
+    if signs != (None if condition in FORM_OF_A_ROOT else
+                 condition not in ('ca-certificate', 'certificate-signing')):
+        raise SystemExit(f"{item['id']}: another condition")
+    return rsa_root_case(item)
+
+
+def rsa_root_case(item):
+    """The stored RSA response, where the root or the response has the changes of the item."""
+    stored = next(case for case in rsa['cases'] if case['id'] == 'stored-response')
+    raw, root = decode(stored['responseDerBase64']), decode(rsa['rootsDerBase64']['root'])
+    if item['in'] == 'root':
+        root = with_changes(root, item['changes'])
+    else:
+        raw = with_changes(raw, item['changes'])
+    responses.response(raw, decode(stored['requestDerBase64']),
+                       decode(rsa['coveredBase64'][stored['covered']]), root)
+    return 'read'
+
+
+def rsa_pair_case(item):
+    """The key identifiers of two changed certificates, which must both have the stated form."""
+    signer, root = (
+        tokens.token_certificate(with_changes(decode(rsa['rootsDerBase64'][name]),
+                                              item[name + 'Changes']), 'form of a pair', rsa=True)
+        for name in ('signer', 'root'))
+    need(responses.same_key_identifier(signer, root), 'RSA certificate chain')
+    return 'read'
 
 
 def checkpoint_time_case(item, vector=timed):
@@ -944,6 +1016,42 @@ def certificate_form_case(item):
     return 'read'
 
 
+def attribute_case(item):
+    found = tokens.token(decode(item['tokenDerBase64']), operation,
+                         decode(signed_attributes['rootDerBase64']))
+    if found['genTime'] != item['genTime']:
+        raise SystemExit('another time')
+    return 'read'
+
+
+def critical_case(item, vector=critical):
+    tokens.token(decode(vector['tokens'][item['token']]['tokenDerBase64']), operation,
+                 decode(vector['rootsDerBase64'][item['root']]))
+    return 'read'
+
+
+def token_version_case(item):
+    """A token of the vector, or the first one with the changes of the item."""
+    stated = token_versions['tokens'][item.get('token', 'right-versions-and-order')]
+    tokens.token(with_changes(decode(stated['tokenDerBase64']), item.get('changes', [])), operation,
+                 decode(token_versions['rootsDerBase64']['root']))
+    return 'read'
+
+
+def usage_root_case(item):
+    """The first token of the vector under a root with the changes of the item."""
+    tokens.token(decode(usage_encoding['tokens']['digital-signature']['tokenDerBase64']), operation,
+                 with_changes(decode(usage_encoding['rootsDerBase64']['root']), item['changes']))
+    return 'read'
+
+
+def rsa_tst_info_case(item):
+    stored = next(case for case in rsa['cases'] if case['id'] == 'stored-response')
+    responses.tst_info(bytes.fromhex(item['tstInfoHex']),
+                       decode(rsa['coveredBase64'][stored['covered']]))
+    return 'read'
+
+
 # Rule names and error texts of the vectors, with the reasons that this reader gives.
 REASONS = {
     'algorithm-list': 'algorithm list', 'algorithm-list-children': 'algorithm list',
@@ -960,7 +1068,8 @@ REASONS = {
     'note-base64': 'base64', 'note-bytes': 'note size', 'note-end': 'note form', 'origin': 'origin',
     'origin-length': 'origin length', 'outer-base64': 'base64',
     'outer-shape': 'record names|record format', 'outer-string': 'JSON',
-    'outer-syntax': 'JSON|JSON object', 'outer-trailing': 'JSON', 'outer-value': 'base64',
+    'outer-syntax': 'JSON|JSON object', 'outer-trailing': 'JSON',
+    'outer-value': 'base64|depth of a document',
     'parent-index': 'matrix index', 'path-array': 'path node',
     'proof-and-policy': 'proof and policy', 'root-base64': 'root base64',
     'root-length': 'root length', 'signature-base64': 'signature base64',
@@ -1013,6 +1122,13 @@ REASONS = {
     'record-repeated-name': 'repeated name in a record', 'record-hex': 'hex in a record',
     'record-base64': 'base64 in a record', 'record-format': 'format of a record',
     'record-array': 'array in a record',
+    # record-reader-boundaries.json
+    'record-depth': 'depth of a document', 'outer-names': 'record names',
+    'artifact-depth': 'depth of a document', 'artifact-index': 'artifact index',
+    'artifact-format': 'artifact format', 'artifact-base64': 'base64',
+    'artifact-path': 'path node', 'checkpoint-size': 'note size', 'entry-count': 'entry count',
+    'tile-width': 'tile length', 'log-scheme': 'log scheme', 'log-key-id': 'key ID',
+    'log-key': 'key',
     # timestamp-token-chain.json
     'no-token': 'empty chain', 'renewal-record': 'renewal record',
     'token-not-covered': 'renewed token', 'root-not-trusted': 'trust anchor',
@@ -1037,6 +1153,7 @@ REASONS = {
     'not-renewed-before-revocation': 'renewal before the revocation',
     # timestamp-signer-certificate.json
     'signer-name': 'signer name', 'repeated-attribute': 'repeated attribute',
+    'attribute-values': 'attribute values', 'algorithm-protection': 'algorithm protection',
     'no-identifier': 'no certificate identifier',
     'identifier-form': 'certificate identifier form',
     'other-certificate': 'identifier of another certificate',
@@ -1065,6 +1182,10 @@ REASONS = {
     'rsa imprint': 'RSA imprint', 'rsa request-form': 'request form',
     'rsa request-imprint': 'imprint of the request', 'rsa request-nonce': 'nonce of the request',
     'rsa request-policy': 'policy of the request',
+    # timestamp-token-versions.json
+    'signed-data-version': 'signed data version', 'signer-version': 'signer version',
+    'tst-info-version': 'TSTInfo version', 'attribute-order': 'attribute order',
+    'rsa attribute-order': 'RSA attribute order',
     # Timestamp tokens: rule names, then the error texts of the older vectors
     'outside-the-validity-period': 'certificate validity',
     'token-attribute-tag': 'attribute form', 'token-certificates': 'certificates',
@@ -1200,6 +1321,70 @@ GROUPS = {
                 {**item, 'result': 'refused', 'rule': item['expected']}
                 for item in certificate_form[group]] for group in ('roots', 'cases')
     }, {'roots': changed_root_case, 'cases': certificate_form_case}, []),
+    'rsa-timestamp-root-form.json': ({
+        group: [{**item, 'in': 'root' if group == 'roots' else 'response',
+                 **({'result': 'accepted'} if item['expected'] == 'read' else
+                    {'result': 'refused', 'rule': 'rsa ' + item['expected']})}
+                for item in rsa_root_form[group]] for group in ('roots', 'pairs', 'responses')
+    }, {'roots': rsa_root_form_case, 'pairs': rsa_pair_case, 'responses': rsa_root_case}, []),
+    'timestamp-certificate-critical-extension.json': ({
+        group: [{**item, 'in': 'root' if group == 'rsaRoots' else 'response',
+                 **({'result': 'accepted'} if item['expected'] in ('read', 'counts') else
+                    {'result': 'refused',
+                     'rule': ('rsa ' if group.startswith('rsa') else '') + item['expected']})}
+                for item in critical[group]]
+        for group in ('cases', 'chains', 'forms', 'rsaRoots', 'rsaResponses')
+    } | {'superseded': critical['superseded']}, {
+        'cases': critical_case, 'chains': lambda item: revoked_chain_case(item, critical),
+        'forms': lambda item: tokens.for_timestamping(
+            bytes.fromhex(item['afterPublicKeyHex'])) or 'read',
+        'rsaRoots': rsa_root_case, 'rsaResponses': rsa_root_case}, ['superseded']),
+    'timestamp-certificate-key-usage.json': ({
+        group: [{**item, 'in': 'response',
+                 **({'result': 'accepted'} if item['expected'] in ('read', 'counts') else
+                    {'result': 'refused',
+                     'rule': ('rsa ' if group == 'rsa' else '') + item['expected']})}
+                for item in key_usage[group]] for group in ('forms', 'cases', 'chains', 'rsa')
+    } | {'superseded': key_usage['superseded']}, {
+        'forms': lambda item: tokens.for_timestamping(
+            bytes.fromhex(item['afterPublicKeyHex'])) or 'read',
+        'cases': lambda item: critical_case(item, key_usage),
+        'chains': lambda item: revoked_chain_case(item, key_usage), 'rsa': rsa_root_case},
+        ['superseded']),
+    'timestamp-token-versions.json': ({
+        group: [{**item, 'in': 'response',
+                 **({'result': 'accepted'} if item['expected'] in ('read', 'counts') else
+                    {'result': 'refused',
+                     'rule': ('rsa ' if group.startswith('rsa') else '') + item['expected']})}
+                for item in token_versions[group]]
+        for group in ('cases', 'changed', 'chains', 'firstLinks', 'rsa', 'rsaTstInfos')
+    } | {'superseded': token_versions['superseded']}, {
+        'cases': token_version_case, 'changed': token_version_case,
+        'chains': lambda item: revoked_chain_case(item, token_versions),
+        'firstLinks': lambda item: token_chain_case(item, token_versions, 'operationDeadline'),
+        'rsa': rsa_root_case, 'rsaTstInfos': rsa_tst_info_case}, ['superseded']),
+    'timestamp-key-usage-encoding.json': ({
+        group: [{**item, 'root': 'root', 'in': 'root' if group == 'rsaRoots' else 'response',
+                 **({'result': 'accepted'} if item['expected'] in ('read', 'counts') else
+                    {'result': 'refused',
+                     'rule': ('rsa ' if group.startswith('rsa') else '') + item['expected']})}
+                for item in usage_encoding[group]]
+        for group in ('forms', 'cases', 'chains', 'roots', 'rsaRoots', 'rsa')
+    } | {'superseded': usage_encoding['superseded']}, {
+        'forms': lambda item: tokens.for_timestamping(
+            bytes.fromhex(item['afterPublicKeyHex'])) or 'read',
+        'cases': lambda item: critical_case(item, usage_encoding),
+        'chains': lambda item: revoked_chain_case(item, usage_encoding),
+        'roots': usage_root_case, 'rsaRoots': rsa_root_case, 'rsa': rsa_root_case},
+        ['superseded']),
+    'timestamp-signed-attributes.json': ({
+        group: [{**item, 'in': 'response',
+                 **({'result': 'accepted'} if item['expected'] == 'read' else
+                    {'result': 'refused',
+                     'rule': ('rsa ' if group == 'rsa' else '') + item['expected']})}
+                for item in signed_attributes[group]] for group in ('cases', 'rsa')
+    } | {'superseded': signed_attributes['superseded']},
+        {'cases': attribute_case, 'rsa': rsa_root_case}, ['superseded']),
     'classical-evidence-at-a-validation-time.json': ({
         'firstToken': [{**item, 'result': 'accepted'} if item['expected'] == 'counts' else
                        {**item, 'result': 'refused', 'rule': item['expected']}
@@ -1228,6 +1413,74 @@ GROUPS = {
 }
 
 
+def boundary_document(name):
+    place = boundaries['documents'][name]
+    if 'member' not in place:
+        return json.loads((VECTORS / place['vector']).read_text('utf-8'))
+    value = load(place['vector'])
+    for member in place['member']:
+        value = value[member]
+    return json.loads(decode(value))
+
+
+BOUNDARY_READERS = {
+    'operation': records.operation_record, 'renewal': records.renewal_record,
+    'checkpoint': records.checkpoint_record,
+    'logTime': lambda raw: records.checkpoint_record(raw, 'synthetic-log-time-record-v1'),
+    'tokenRenewal': records.token_renewal_record, 'outer': reader.outer_record,
+    'later': lambda raw: reader.later_record(
+        b'CCS2' + len(raw).to_bytes(4, 'big') + raw + bytes(8)),
+    'artifact': reader.proof_artifact,
+}
+
+
+def boundary_case(item):
+    """Reads the document of the case with the joined parts in the place that the case names."""
+    text = ''.join(part if isinstance(part, str) else part[0] * part[1] for part in item['value'])
+    if item['at']:
+        document = holder = boundary_document(item['document'])
+        for name in item['at'][:-1]:
+            holder = holder[name]
+        holder[item['at'][-1]] = 'the place of the change'
+        whole = json.dumps(document, separators=(',', ':'), ensure_ascii=False)
+        text = whole.replace('"the place of the change"', text)
+    return BOUNDARY_READERS[item['document']](text.encode('utf-8'))
+
+
+def boundary_verification(item):
+    """The artifact with an empty member is read, and then the verification refuses it."""
+    try:
+        proof = boundary_case(item)
+    except Refused as refusal:
+        raise Refused(f'not restored: {refusal}') from None
+    return reader.log_proof(jws, proof, transition_policies['ed25519-external'],
+                            decode(ed25519['previousCheckpointBase64']))
+
+
+def boundary_policy(item):
+    if item['log'] == 'ml-dsa-87':
+        before, after = (decode(transition['notes'][name]) for name in ('fiveBoth', 'sevenMlDsa87'))
+    else:
+        before, after = five['checkpointNote'], seven['checkpointNote']
+    policy = dict(transition_policies[item['log']])
+    policy.pop(item['member'], None)
+    if 'value' in item:
+        policy[item['member']] = item['value']
+    if item['call'] == 'tiled':
+        return reader.log_proof(jws, {**seven, 'checkpointNote': after}, policy, before)
+    return reader.older_log_proof(jws, {**five, 'checkpointNote': before},
+                                  seven['consistencyPathHex'], policy, after)
+
+
+GROUPS['record-reader-boundaries.json'] = ({
+    group: [{'id': item['id'], 'item': item, **({'result': 'accepted'} if item['expected'] == 'read'
+             else {'result': 'refused', 'rule': item['expected']})} for item in boundaries[group]]
+    for group in ('records', 'outer', 'artifacts', 'empty', 'policies')
+}, {group: lambda item, call=call: call(item['item']) and None for group, call in {
+    'records': boundary_case, 'outer': boundary_case, 'artifacts': boundary_case,
+    'empty': boundary_verification, 'policies': boundary_policy}.items()}, [])
+
+
 def expectation(group, item):
     """Returns the rule or error of a refused case, or None for an accepted one."""
     if 'result' in item:
@@ -1247,10 +1500,12 @@ def same_value(group, item, value):
     return value == expected
 
 
-def compare():
+def compare(without=()):
     """Returns the outcome of each case and the differences from the vectors."""
     outcomes, differences = {}, []
     for file, (vector, calls, other) in GROUPS.items():
+        if file in without:
+            continue
         lists = [name for name, value in vector.items() if isinstance(value, list)]
         if sorted(lists) != sorted([*calls, *other]):
             raise SystemExit(f'{file}: the groups are not those that this file knows')
@@ -1291,9 +1546,11 @@ def main():
     if not stated_times():
         print('different: the times that the vectors state for the RSA token')
         failed = True
+    # No statement of LITERAL is about the last vector, and its long cases take time.
     for left_out, expected in LITERAL.items():
         found = Counter('result' if 'accepted' in (outcome, outcomes[case]) else 'reason'
-                        for case, outcome in compare()[0].items() if outcome != outcomes[case])
+                        for case, outcome in compare(['record-reader-boundaries.json'])[0].items()
+                        if outcome != outcomes[case])
         found = (found['result'], found['reason'])
         print(f'without {left_out}: {found[0]} other results, {found[1]} other reasons')
         failed |= found != expected

@@ -14,7 +14,7 @@ const vector = load('rsa-timestamp-response.json');
 const base64 = value => Buffer.from(value, 'base64');
 const inputs = item => ({response: base64(item.responseDerBase64),
   request: base64(item.requestDerBase64), covered: base64(vector.coveredBase64[item.covered]),
-  root: new X509Certificate(base64(vector.rootsDerBase64[item.root]))});
+  root: base64(vector.rootsDerBase64[item.root])});
 
 function inDirectory(use) {
   const directory = mkdtempSync(join(tmpdir(), 'webauthn-rsa-response-'));
@@ -60,7 +60,7 @@ test('OpenSSL also accepts each RSA response that counts', () => {
       const given = inputs(item);
       writeFileSync(response, given.response);
       writeFileSync(request, given.request);
-      writeFileSync(root, given.root.toString());
+      writeFileSync(root, new X509Certificate(given.root).toString());
       const result = spawnSync('openssl', ['ts', '-verify', '-in', response, '-queryfile', request,
         '-CAfile', root, '-attime', String(testVerificationEpochSeconds)],
       {encoding: 'utf8', timeout: 15_000});

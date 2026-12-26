@@ -39,13 +39,13 @@ def is_integer(value):
     return type(value) is int or (type(value) is float and value.is_integer())
 
 
-def from_base64(text, reason='base64'):
+def from_base64(text, reason='base64', empty=False):
     need(isinstance(text, str), reason)
     try:
         raw = base64.b64decode(text.encode('ascii'), validate=True)
     except ValueError:
         raise Refused(reason) from None
-    need(raw and base64.b64encode(raw).decode() == text, reason)
+    need((raw or empty) and base64.b64encode(raw).decode() == text, reason)
     return raw
 
 
@@ -108,8 +108,8 @@ def checkpoint(note, policy):
     need(len(root) == 32, 'root length')
 
     ml_dsa = policy.get('signatureScheme') == 'ml-dsa-87'
-    key_id = from_hex(policy['keyIdHex'], 4, 'key ID')
-    key = from_hex(policy['publicKeyRawHex'], 2592 if ml_dsa else 32, 'key')
+    key_id = from_hex(policy.get('keyIdHex'), 4, 'key ID')
+    key = from_hex(policy.get('publicKeyRawHex'), 2592 if ml_dsa else 32, 'key')
     if ml_dsa:
         need(policy['keyName'] == origin, 'key name')
         need(len(origin.encode()) <= 255, 'origin length')
@@ -239,6 +239,8 @@ def check_inputs(proof, policy):
     need(isinstance(proof, dict) and isinstance(policy, dict), 'proof and policy')
     need(isinstance(policy.get('origin'), str) and isinstance(policy.get('keyName'), str),
          'proof and policy')
+    need(policy.get('signatureScheme', 'ed25519-external') in ('ed25519-external', 'ml-dsa-87'),
+         'log scheme')
     if policy.get('signatureScheme') == 'ml-dsa-87':
         for name, default in (('at', None), ('maxFutureSkew', 30)):
             value = policy.get(name, default)
@@ -312,12 +314,39 @@ def key_change(before, after):
 
 # Records
 
+MARK = re.compile(r'["\[\]{}]')
+
+
+def check_depth(text):
+    """At most 64 levels, counted before the text is parsed, as the draft says."""
+    depth, at = 0, 0
+    while found := MARK.search(text, at):
+        at = found.end()
+        if found[0] == '"':
+            while (at := text.find('"', at) + 1) and escaped(text, at - 1):
+                pass
+            if not at:
+                return
+        else:
+            depth += 1 if found[0] in '[{' else -1
+            need(depth <= 64, 'depth of a document')
+
+
+def escaped(text, at):
+    first = at
+    while text[first - 1] == '\\':
+        first -= 1
+    return (at - first) % 2 == 1
+
+
 def json_object(raw):
     def unique(pairs):
         need(len({name for name, _ in pairs}) == len(pairs), 'repeated name')
         return dict(pairs)
     try:
-        value = json.loads(raw.decode('utf-8'), object_pairs_hook=unique)
+        text = raw.decode('utf-8')
+        check_depth(text)
+        value = json.loads(text, object_pairs_hook=unique)
     except ValueError:
         raise Refused('JSON') from None
     need(isinstance(value, dict), 'JSON object')
@@ -329,15 +358,17 @@ def proof_artifact(raw, names=ARTIFACT_NAMES):
     value = json_object(raw)
     need(list(value) == names, 'artifact names')
     need(value['format'] == 'synthetic-one-partial-tile-proof-v1', 'artifact format')
-    need(is_integer(value['entryIndex']) and 0 <= value['entryIndex'] <= SAFE, 'artifact index')
-    need(json.dumps(value, separators=(',', ':'), ensure_ascii=False).encode() == raw,
-         'artifact rendering')
+    need(type(value['entryIndex']) is int and 0 <= value['entryIndex'] <= SAFE, 'artifact index')
+    # JSON.stringify writes a surrogate without its other half as an escape.
+    rendered = re.sub('[\ud800-\udfff]', lambda half: f'\\u{ord(half[0]):04x}',
+                      json.dumps(value, separators=(',', ':'), ensure_ascii=False))
+    need(rendered.encode() == raw, 'artifact rendering')
     path_nodes(value['inclusionPathHex'])
     path_nodes(value['consistencyPathHex'])
     return {'entryIndex': value['entryIndex'],
-            'checkpointNote': from_base64(value['checkpointNoteBase64']),
-            'entryBundle': from_base64(value['entryBundleBase64']),
-            'levelZeroTile': from_base64(value['levelZeroTileBase64']),
+            'checkpointNote': from_base64(value['checkpointNoteBase64'], empty=True),
+            'entryBundle': from_base64(value['entryBundleBase64'], empty=True),
+            'levelZeroTile': from_base64(value['levelZeroTileBase64'], empty=True),
             'inclusionPathHex': value['inclusionPathHex'],
             'consistencyPathHex': value['consistencyPathHex']}
 
