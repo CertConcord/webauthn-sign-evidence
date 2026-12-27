@@ -2,6 +2,96 @@
 
 What changed for consumers of this component, by public snapshot, newest first.
 
+## Draft 01 snapshot: the JWS signature beside the RSA token
+
+- `vectors/jws-signature-beside-the-rsa-token.json` is new: ten cases in which the JWS signature counts. In six of them the RSA response beside it is a changed copy that is not valid, so a JWS signature that counts says nothing about the RSA token. Three cases show that the end of the TSA certificate is no deadline for the JWS signature.
+- The same vector states the results of the caller for the JWS signature for many combinations of evidence. 15120 come from the JWS verification vector, but only 1008 of them reach the rules of the token chain. 8262 come from the JWS signature vector, and 1200 use new tokens. A test compares each result with the first rule that fails.
+- The caller rule order vector has no case for some pairs of rules of the token chain that can fail together: for example, a token can be from outside its certificates and after the deadline. The new combinations hold every pair of rules of the token chain that can fail together. For the other callers, the draft now says that no test shows this. The order of the rules does not change.
+- The draft now says that `unread` does not show that the parts of a token that the reader does not read are well formed.
+- No rule and no result of an earlier vector changes.
+- The second reader now compares 3197 cases of fifty-three vectors.
+
+## Draft 01 snapshot: tokens that the reader does not read
+
+- The chain of ML-DSA-87 tokens has a second output, `unread`. It is true if the first check that fails for a token is one of 18 named limits of the test reader, such as a token without a nonce. Before, nothing told such a token from one with a false signature. No result changes, and `unread` never makes a signature count. The draft gives the order of the checks, the clause that allows each form, and the forms that are not in the list.
+- The draft now says that `token-not-verified`, and `certificate-chain` for an RSA response, do not prove that a token or certificate is false.
+- `decodeDraftSupportList` now refuses a support list with more than 64 items in the list, in its parent algorithms or in its child algorithms. This is stricter: before, a direct call had no limit. The pinned draft has none either; the limit belongs to this component and is the one of the CBOR reader.
+- The test reader no longer writes the parts of a refused token into its error. For a token with very many elements this could take many seconds. The results do not change.
+- The draft now says that the largest checkpoint size, 2^53 - 1, is a limit of this component and not an error in the form of a checkpoint.
+- `superseded.json` is new. It lists the 27 cases of earlier vectors whose result a later rule changed, with the earlier and the present result. The lists in the vectors stay as they are.
+- `vectors/timestamp-token-not-read.json` is new: 107 chains, 51 of them with `unread` true. `vectors/support-list-length.json` is new: six lists, three of which are read.
+- No result of an earlier vector changes.
+- The second reader now compares 3170 cases of fifty-two vectors.
+
+## Draft 01 snapshot: verification of the JWS signature
+
+- The rules for the JWS signature at a validation time now begin with its verification, under a public key that the caller holds. Before, the draft asked only whether a token covered the JWS and its key. A caller that takes both from the covered bytes without verifying them could let a signature count that nobody made. The example callers compared both with fixed bytes, so no such signature counted in them.
+- Two results are new, and both come before the others: `jws-not-read` for a JWS outside the form that this reader reads, and `jws-not-verified` for a key that is refused or a signature that does not verify. The reader reads only a header whose single member is `alg` with the value `EdDSA`, which is narrower than RFC 7515.
+- `vectors/jws-verification.json` is new: 80 cases, three of which count.
+- `vectors/ed25519-identity-key.json` is new: nine cases that only the check of the public key refuses, in an operation record, in the checkpoints and in the JWS. The check itself does not change.
+- No result of an earlier vector changes.
+- The second reader now compares 3043 cases of fifty vectors.
+
+## Draft 01 snapshot: equation of an Ed25519 signature
+
+- An Ed25519 signature whose `R` is a point of small order is now invalid in an operation record and in a checkpoint. Before, Node.js 24.15.0 accepted such a signature and Node.js 24.22.3 did not. Only the holder of the private key can make one, for any key. The result for other signatures does not change.
+- The draft now states which equation decides: the one of RFC 8032 without the cofactor, with `k` reduced modulo L. Both checks already used it. A verifier that uses the cofactor accepts more signatures.
+- Correction: the draft and the README said that OpenSSL 3.5.9 refuses keys of small order. Node.js makes this check, which came with its releases 24.19.0 and 26.5.0. OpenSSL 3.5.9 does not.
+- `vectors/ed25519-signature-equation.json` is new: 37 signatures of an operation and five pairs of checkpoint signatures, as parameters without signature bytes.
+- No result of an earlier vector changes.
+- The second reader now verifies Ed25519 signatures and checks Ed25519 keys in Python, and compares 2954 cases of forty-eight vectors.
+
+## Draft 01 snapshot: content of a covered operation record
+
+- The draft now requires a covered operation record to hold the public key and the signed content of the listed signature, not only the signature. Before, the example caller for a timestamp token compared only the signature, so a valid token over a record with another key or content counted. The caller for the time of a log checkpoint and the second reader already compared all three. This is stricter: no result changes from refused to counted. Steps 1 and 2 of the draft read the same bytes, and a caller that follows them already refused such a record.
+- The draft now says which members are not compared, such as `signingAlgorithm`. The COSE public key states the algorithm.
+- The draft now has a caller with a validation time for the operation signature, as for the RSA token, the checkpoint signatures and the JWS signature. The rules for a chain of tokens do not change.
+- `vectors/operation-record-content.json` is new: 43 cases, each with a result of the caller without a validation time and one of the caller with it.
+- No result of an earlier vector changes.
+- The second reader now compares 2882 cases of forty-four vectors.
+
+## Draft 01 snapshot: JWS signature at a validation time
+
+- The draft now has rules for the Ed25519 signature of the compact JWS in the outer snapshot at a validation time. Before, it had them only for the operation record, the RSA token and the checkpoint signatures. Without evidence the signature does not count at any time. With evidence, the covered bytes hold the snapshot and the public key of the JWS, and the chain of ML-DSA-87 tokens meets the rules of the other callers, with the deadline of 2026-12-02T00:00:00Z. The time of the RSA token has no part in this.
+- The draft now states what the caller without a validation time answers for this signature: whether a token covered it in time, not whether it still counts later. That caller and its results do not change.
+- `vectors/jws-signature-at-a-validation-time.json` is new: 49 cases, each with a result for the JWS signature and one for the RSA token.
+- `vectors/log-checkpoint-size-digits.json` is new: three checkpoints with sizes of 4300, 4301 and 5000 digits. The reference modules already refused them. The second reader stopped with an error of Python on the last two and now refuses them too.
+- No result of an earlier vector changes.
+- The second reader now compares 2839 cases of forty-three vectors.
+
+## Draft 01 snapshot: order of the rules of the example callers
+
+- The draft now states the order of all rules of the example callers for the RSA token and for the two Ed25519 checkpoint signatures. Both readers already had this order, and no result changes.
+- `vectors/caller-rule-order.json` is new: 81 cases. In 71 of them two rules of a caller fail, and the result is that of the earlier one. The other ten test single conditions, such as the signed content in a record that a log entry fixes. No earlier case failed without that check.
+- The second reader now compares 2787 cases of forty-one vectors.
+
+## Draft 01 snapshot: validity period of the certificates of the RSA token
+
+- Before, the example callers for the RSA token of the outer snapshot compared a time only with the ends of its two certificates, although the draft requires every timestamp token to be from the validity period of its certificates. So a token counted from before the start of a certificate, or if only its accuracy of one second passed the end. Now it does not count, with the new result `first-token-outside-its-certificates`. This is stricter: no result changes from refused to counted. The result comes directly after `before-the-first-token`, so some refused cases have this name now.
+- `readRsaResponse` in `reference/rsa-timestamp-response.mjs` now also returns `validity`, `genTimeMicros` and `accuracyMicros`, which `withinValidity` takes.
+- No result of an earlier vector changes.
+- `vectors/rsa-timestamp-certificate-validity.json` is new: 41 cases.
+- The draft now names the `noRevAvail` extension of RFC 9608 among those that the readers refuse. They already did this. `vectors/timestamp-certificate-no-revocation-extension.json` is new: six cases.
+- The tests give a program that they start 120 seconds instead of 15, and try again to remove a temporary directory that is in use.
+- The second reader now compares 2706 cases of forty vectors.
+
+## Draft 01 snapshot: values of the fields in a TSTInfo
+
+- Before, the readers did not check the encoding of the policy, the serial number and the nonce in the `TSTInfo` of a timestamp token. The reader of the RSA responses only compared the policy and the nonce with those of the request, if it has them. So a token counted with values that are not in DER, which RFC 3161 section 2.4.2 requires. Now it does not count. A negative value and a serial number of more than 20 bytes are accepted, because the RFC does not forbid them.
+- Before, the reader of the RSA responses did not read `ordering`. Now a response fails `token-form` if the value is not TRUE as DER writes it.
+- Before, the reader of the RSA responses did not read `tsa`, so a response counted that names another TSA. RFC 3161 section 2.4.2 requires a subject name of the certificate. Now `tsa` holds the subject of the certificate, byte for byte. This is the new rule `tsa-name`, between `imprint` and `request-form`.
+- `readRsaTstInfo` in `reference/rsa-timestamp-response.mjs` now takes the subject of the certificate as a third argument.
+- No result of an earlier vector changes.
+- `vectors/timestamp-token-values.json` is new: 112 cases.
+- The draft now states three rules that the readers already applied: which characters are whitespace around and in a covered record, that a hex or base64 value in it is not empty, and that an empty string does not stand for `null` in an outer record. It also states that a record with an empty array of checkpoint notes proves no time.
+- `vectors/record-form-boundaries.json` is new: 77 cases of covered, outer and later records.
+- `vectors/log-older-proof-small-trees.json` is new: 15 cases of stored proofs from trees of five and nine entries.
+- The draft now also states that the CBOR maps, their keys and the items of a support list have the shortest heads and definite lengths, that the key check accepts an Ed25519 key of mixed order, and that an entry index is at most 2^53 - 1. The readers already did this.
+- `vectors/source-v6-cbor-head-forms.json` is new: 79 maps of the sign extension.
+- `vectors/ed25519-public-key-accepted.json` is new: seven public keys that the key check accepts.
+- `vectors/log-proof-artifact-forms.json` is new: 38 copies of a stored log proof.
+- The second reader now compares 2659 cases of thirty-eight vectors.
+
 ## Draft 01 snapshot: versions and DER encoding of timestamp tokens
 
 - Before, the readers accepted any version of `SignedData`, `SignerInfo` and `TSTInfo` in a timestamp token, and the draft said that they do not read them. RFC 5652 sections 5.1 and 5.3 require 3 and 1 for these tokens, and RFC 3161 defines only version 1 of `TSTInfo`. Now an ML-DSA-87 or RSA token with another version does not count.

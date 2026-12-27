@@ -1,6 +1,6 @@
 import {createHash, createPublicKey, verify} from 'node:crypto';
 import {types} from 'node:util';
-import {ed25519PublicKey} from './ed25519-public-key.mjs';
+import {ed25519PublicKey, verifyEd25519} from './ed25519-public-key.mjs';
 import {nestedTooDeeply} from './json-text.mjs';
 
 // Without ignoreBOM the decoder drops a leading U+FEFF, which can belong to a log origin.
@@ -320,8 +320,8 @@ function signedCheckpoint(rawBytes, trust) {
     seenSignatures.add(identity);
     if (match[1] !== trust.keyName || !signature.subarray(0, 4).equals(keyId))
       continue;
-    if (signature.length !== 68 || !verify(null, noteTextBytes,
-      key, signature.subarray(4)))
+    if (signature.length !== 68 ||
+        !verifyEd25519(noteTextBytes, key, signature.subarray(4)))
       throw new TypeError('Invalid trusted checkpoint signature');
     signatureHash = sha256(signature.subarray(4)).toString('hex');
   }

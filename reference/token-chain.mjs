@@ -1,7 +1,7 @@
 // Shared by the tests that decide on chains of timestamp tokens; no reference module imports it.
 import {X509Certificate} from 'node:crypto';
 import {readTokenRenewalRecord} from './covered-record.mjs';
-import {checkFixedToken, isBefore, latestTime, withinValidity} from './fixed-timestamp-token.mjs';
+import {checkFixedToken, isBefore, latestTime, limits, withinValidity} from './fixed-timestamp-token.mjs';
 
 // Example decision on a chain of ML-DSA-87 timestamp tokens. The first token covers the
 // record. Each later token covers a renewal record with the token before it and the root of
@@ -9,10 +9,12 @@ import {checkFixedToken, isBefore, latestTime, withinValidity} from './fixed-tim
 // validation time. The whole chain decides: one step that fails leaves the record not
 // covered. result is 'counts' or the name of the first rule that fails, and latest is the
 // latest time of the first token, if that token was verified. revocations is what the caller
-// knows about revoked TSA certificates; without it nothing is checked for revocation.
+// knows about revoked TSA certificates; without it nothing is checked for revocation. unread is
+// true if the chain stops at a token whose first failing rule is a limit of the reader. It is no
+// result: the token can be valid or false, and nothing counts because of it.
 export function tokenChain(input) {
   const seen = {};
-  return {result: decide(input, seen), latest: seen.latest};
+  return {result: decide(input, seen), latest: seen.latest, unread: seen.unread === true};
 }
 
 // The input of tokenChain from the evidence of a case: names of tokens, records and roots in
@@ -96,7 +98,8 @@ function decide({record, chain, lastRoot, trusted, deadline, validationTime, rev
     let time;
     try {
       time = checkFixedToken(token, index === 0 ? record : covered, roots[index]);
-    } catch {
+    } catch (error) {
+      seen.unread = limits.includes(error?.limit);
       return 'token-not-verified';
     }
     if (!withinValidity(time)) return 'outside-its-certificates';

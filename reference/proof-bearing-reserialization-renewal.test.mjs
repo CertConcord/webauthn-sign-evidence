@@ -52,12 +52,12 @@ function verifies(data, request, response, mode) {
     const result = spawnSync('openssl', ['ts', '-verify', ...input,
       '-in', responsePath, '-CAfile', rootPath, '-attime',
       String(vector.testVerificationEpochSeconds)], {
-      encoding: 'utf8', timeout: 15_000,
+      encoding: 'utf8', timeout: 120_000,
     });
     if (result.error) throw result.error;
     return result.status === 0;
   } finally {
-    rmSync(directory, {recursive: true, force: true});
+    rmSync(directory, {recursive: true, force: true, maxRetries: 10});
   }
 }
 

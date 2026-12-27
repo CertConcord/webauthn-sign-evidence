@@ -15,7 +15,7 @@ const fromBase64 = value => Buffer.from(value, 'base64');
 const replayEpoch = String(vector.verificationEpochSeconds);
 
 function runOpenSsl(args) {
-  const result = spawnSync('openssl', args, {encoding: 'utf8', timeout: 15_000});
+  const result = spawnSync('openssl', args, {encoding: 'utf8', timeout: 120_000});
   if (result.error) throw result.error;
   return result;
 }
@@ -40,7 +40,7 @@ function verifyResponse({response, request, artifact, root, epoch = replayEpoch}
     }
     return runOpenSsl(args);
   } finally {
-    rmSync(directory, {recursive: true, force: true});
+    rmSync(directory, {recursive: true, force: true, maxRetries: 10});
   }
 }
 
@@ -88,7 +88,7 @@ test('public response fixtures retain the probed bytes and test-only scope', () 
 test('the synthetic certificate explicitly carries a critical time-stamping EKU', () => {
   // Pass the public certificate through stdin so the test never needs the test key.
   const certificate = spawnSync('openssl', ['x509', '-noout', '-text'], {
-    input: vector.testLeafPem, encoding: 'utf8', timeout: 15_000,
+    input: vector.testLeafPem, encoding: 'utf8', timeout: 120_000,
   });
   assert.equal(certificate.error, undefined);
   assert.equal(certificate.status, 0, certificate.stderr);
@@ -107,14 +107,14 @@ test('complete frozen JWS bytes bind to a signed response under the synthetic ro
 test('same-key certificate substitution preserves CMS signature but fails ESSCertID', () => {
   const certificate = pem => {
     const der = spawnSync('openssl', ['x509', '-outform', 'DER'], {
-      input: pem, timeout: 15_000,
+      input: pem, timeout: 120_000,
     });
     assert.equal(der.status, 0, der.stderr?.toString());
     return der.stdout;
   };
   const certificateText = (pem, ...args) => {
     const result = spawnSync('openssl', ['x509', '-noout', ...args], {
-      input: pem, encoding: 'utf8', timeout: 15_000,
+      input: pem, encoding: 'utf8', timeout: 120_000,
     });
     assert.equal(result.status, 0, result.stderr);
     return result.stdout;
@@ -159,7 +159,7 @@ test('same-key certificate substitution preserves CMS signature but fails ESSCer
     assert.match(timestamp.stdout, /Verification: FAILED/);
     assert.match(timestamp.stderr, /ess cert id not found/i);
   } finally {
-    rmSync(directory, {recursive: true, force: true});
+    rmSync(directory, {recursive: true, force: true, maxRetries: 10});
   }
 });
 
@@ -301,7 +301,7 @@ test('a validly signed token for another complete JWS cannot claim the original 
     assert.notDeepEqual(signedContent.subarray(digest.valueStart, digest.end),
       fromHex(validMismatch.originalCompleteJwsSha256));
   } finally {
-    rmSync(directory, {recursive: true, force: true});
+    rmSync(directory, {recursive: true, force: true, maxRetries: 10});
   }
 });
 
@@ -334,7 +334,7 @@ test('response imprint mutation, invalid status/token pairing and wrong test roo
       assert.match(cms.stderr, message);
     }
   } finally {
-    rmSync(directory, {recursive: true, force: true});
+    rmSync(directory, {recursive: true, force: true, maxRetries: 10});
   }
   const wrongRoot = verifyResponse({response, request,
     root: Buffer.from(vector.otherTestRootPem, 'ascii')});

@@ -107,11 +107,11 @@ test('the builder gives the same vector again', () => {
     const copy = join(directory, 'vector.json');
     const builder = fileURLToPath(
       new URL('../tools/build-rsa-timestamp-root-form-vectors.mjs', import.meta.url));
-    const result = spawnSync(process.execPath, [builder, copy], {encoding: 'utf8', timeout: 15_000});
+    const result = spawnSync(process.execPath, [builder, copy], {encoding: 'utf8', timeout: 120_000});
     assert.equal(result.status, 0, result.stderr);
     // A failed deepEqual would compute the difference of the whole files.
     assert(readFileSync(copy).equals(readFileSync(path)), 'other bytes');
   } finally {
-    rmSync(directory, {recursive: true, force: true});
+    rmSync(directory, {recursive: true, force: true, maxRetries: 10});
   }
 });

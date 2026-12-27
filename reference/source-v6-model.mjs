@@ -2,7 +2,14 @@
 // Both drafts use Web IDL long for COSEAlgorithmIdentifier (signed 32-bit).
 const isAlgorithm = value => Number.isInteger(value) &&
   value >= -2147483648 && value <= 2147483647;
+// The limit of the CBOR reader for each array, also for a direct call. The drafts have none.
+const mostItems = 64;
+const notTooLong = (value, name) => {
+  if (value.length > mostItems)
+    throw new RangeError(`${name} has more items than the ${mostItems} that this decoder reads`);
+};
 const algorithms = (value, name) => {
+  if (Array.isArray(value)) notTooLong(value, name);
   if (!Array.isArray(value) || value.length === 0 ||
       value.some(item => !isAlgorithm(item)))
     throw new TypeError(`${name} must be a nonempty signed 32-bit algorithm array`);
@@ -12,6 +19,7 @@ const algorithms = (value, name) => {
 export function decodeDraftSupportList(supportList) {
   if (!Array.isArray(supportList) || supportList.length === 0)
     throw new TypeError('supportList must be a nonempty array');
+  notTooLong(supportList, 'supportList');
   const parents = algorithms(supportList[0], 'parent algorithms');
   let children = parents;
   let index = 1;

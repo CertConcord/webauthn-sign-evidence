@@ -82,17 +82,29 @@ def signed_attributes(raw, reason):
     return values
 
 
-def tst_info(raw, covered):
-    """The fields of a TSTInfo over the covered bytes, and its nonce if it has one."""
+def tst_info(raw, covered, subject):
+    """The fields of a TSTInfo over the covered bytes, its nonce if it has one, and its time in
+    microseconds. The subject is that of the certificate of the signer."""
     form = 'RSA token form'
     before = (INTEGER, OID, SEQUENCE, INTEGER, GENERALIZED_TIME, SEQUENCE, BOOLEAN)
     info = parts(parts(raw, form, (SEQUENCE,))[0][1], form,
                  (*before, CONTEXT_0), (*before, INTEGER, CONTEXT_0))
     need(info[0][1] == b'\x01', form)
     need(info[5][1] == oid('020101'), form)
+    tokens.object_identifier(info[1], form)
+    for tag, content, _ in (info[3], *info[7:]):
+        if tag == INTEGER:
+            tokens.whole_number(content, form)
+    need(info[6][1] == b'\xff', form)
+    try:
+        created = tokens.generalized_time(info[4][1])
+    except Refused:
+        raise Refused(form) from None
     imprint = oid('300d') + SHA256 + NULL + b'\x04\x20' + hashlib.sha256(covered).digest()
     need(info[2][1] == imprint, 'RSA imprint')
-    return info, info[7][2] if len(info) == 9 else None
+    names = parts(info[-1][1], 'RSA tsa name', (0xa4,))
+    need(names[0][1] == subject, 'RSA tsa name')
+    return info, info[7][2] if len(info) == 9 else None, created
 
 
 def response(raw, request, covered, anchor):
@@ -141,15 +153,14 @@ def response(raw, request, covered, anchor):
     tokens.values_in_order(value, 'RSA attribute order', 'RSA attribute order')
     need(rsa_valid(signer['key'], b'\x31' + attributes[2][1:], signature[1]), 'RSA signature')
 
-    info, nonce = tst_info(content, covered)
+    info, nonce, created = tst_info(content, covered, signer['subject'])
     asked = {tag: whole for tag, _, whole in check_request(request)}
     need(asked[SEQUENCE] == info[2][2], 'imprint of the request')
     need(asked.get('nonce') in (None, nonce), 'nonce of the request')
     need(asked.get(OID) in (None, info[1][2]), 'policy of the request')
-    created = tokens.generalized_time(info[4][1])
-    return {'genTimeMicros': created, 'latest': created + 1000000, 'certificate': embedded,
-            'key': (RSA, signer['key']),
-            'ends': [signer['validity'][1], root['validity'][1]]}
+    return {'genTimeMicros': created, 'accuracyMicros': 1000000, 'latest': created + 1000000,
+            'certificate': embedded, 'key': (RSA, signer['key']),
+            'validity': [signer['validity'], root['validity']]}
 
 
 def check_request(raw):

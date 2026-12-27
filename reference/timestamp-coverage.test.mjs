@@ -5,11 +5,13 @@ import test from 'node:test';
 import {readCoveredRecord, readOperationRecord} from './covered-record.mjs';
 import {inspectSyntheticOperation} from './evidence.mjs';
 import {checkFixedToken, isBefore, latestTime, withinValidity} from './fixed-timestamp-token.mjs';
+import {chainInput, revocationInput, tokenChain} from './token-chain.mjs';
 
 const read = name => readFileSync(new URL('../vectors/' + name, import.meta.url));
 const vector = JSON.parse(read('timestamp-coverage.json'));
 const validity = JSON.parse(read('timestamp-certificate-validity.json'));
 const recordForm = JSON.parse(read('covered-record-form.json'));
+const contentOf = JSON.parse(read('operation-record-content.json'));
 const snapshot = read('operation-evidence.json');
 const otherSnapshot = Buffer.from(snapshot.toString('utf8').replace(
   JSON.parse(snapshot).signingOperation.signatureHex,
@@ -24,27 +26,41 @@ const noPolicy = {requireAttestation: false, requireUserPresence: false,
 const listed = bytes =>
   inspectSyntheticOperation(readCoveredRecord(bytes), noPolicy).classicalSignatures;
 
-// Binds the covered bytes to one signature listed in classicalSignatures.
+// Binds the covered bytes to one signature listed in classicalSignatures, to the public key
+// under which it was verified and to the signed content. No other member is compared.
 function coveredSignature(bytes, {signatureHash}) {
-  const {signature} = readOperationRecord(bytes);
+  const {signature, publicKey, content} = readOperationRecord(bytes);
+  const verified = readOperationRecord(snapshot);
   assert.equal(signature.length, 64);
   assert.equal(digest('sha256', signature), signatureHash, 'covered signature');
+  assert(publicKey.equals(verified.publicKey), 'covered public key');
+  assert(content.equals(verified.content), 'covered content');
   return signatureHash;
+}
+
+function holdsTheSignature(bytes) {
+  try {
+    return coveredSignature(bytes, listed(snapshot)[0]) !== undefined;
+  } catch {
+    return false;
+  }
 }
 
 // Example caller: verify the assertion, bind the token to it, compare the latest
 // possible token time with the tier A deadline, and require the token to be from the
 // validity period of its certificates. A record with another form covers nothing.
 function counts(token, deadline = vector.classicalDeadline, root = anchor, bytes = snapshot) {
-  const [signature] = listed(snapshot);
-  if (signature === undefined || token === null) return false;
+  if (token === null) return false;
   const time = checkFixedToken(token, bytes, root);
-  try {
-    coveredSignature(bytes, signature);
-  } catch {
-    return false;
-  }
-  return isBefore(latestTime(time), deadline) && withinValidity(time);
+  return holdsTheSignature(bytes) && isBefore(latestTime(time), deadline) && withinValidity(time);
+}
+
+// Example caller with a validation time. The signature has no time of its own, so without
+// evidence it never counts.
+function operationSignatureAt(validationTime, evidence, revocations) {
+  if (evidence === undefined) return 'no-coverage';
+  if (!holdsTheSignature(evidence.record)) return 'content-not-covered';
+  return tokenChain({...evidence, validationTime, revocations, deadline: contentOf.operationDeadline}).result;
 }
 
 test('coverage vector pins the operation record and states synthetic times', () => {
@@ -94,6 +110,46 @@ test('only a record that all JSON parsers read alike covers the signature', asyn
     await context.test(id, () => assert.equal(counts(base64(token.tokenDerBase64),
       vector.classicalDeadline, base64(recordForm.trustAnchorDerBase64), base64(recordBase64)),
     expected === 'covers'));
+});
+
+test('a token covers the signature only with its public key and the signed content', async context => {
+  const firstRoot = base64(contentOf.rootsDerBase64.first);
+  for (const {id, validationTime, evidence, revocations, expected} of contentOf.cases)
+    await context.test(id, () => {
+      const input = chainInput(contentOf, evidence, {operation: snapshot});
+      assert.deepEqual({
+        withoutAValidationTime: counts(input?.chain[0].token ?? null, contentOf.operationDeadline,
+          firstRoot, input?.record),
+        atTheValidationTime: operationSignatureAt(validationTime, input, revocationInput(contentOf, revocations)),
+      }, expected);
+    });
+});
+
+test('the content vector changes only the stated members of the operation record', () => {
+  assert.deepEqual([contentOf.issuedByTsa, contentOf.timesAreSynthetic, contentOf.operationDeadline],
+    [false, true, vector.classicalDeadline]);
+  const record = name => base64(contentOf.recordsBase64[name]);
+  assert.deepEqual(record('anotherSignature'), otherSnapshot);
+  assert.deepEqual(readCoveredRecord(record('reordered')), JSON.parse(snapshot));
+  const stored = readOperationRecord(snapshot);
+  for (const name of ['anotherKey', 'oneBitOfTheKey', 'anotherKeyAlgorithm', 'anotherContent',
+    'longerContent', 'shorterContent', 'anotherKeyAndContent']) {
+    assert.deepEqual(readOperationRecord(record(name)).signature, stored.signature, name);
+    // A caller that verifies the assertion in the covered bytes gets no signature from them.
+    let own = [];
+    try {
+      own = listed(record(name));
+    } catch (error) {
+      assert.match(error.message, /synthetic COSE_Key/, name);
+    }
+    assert.deepEqual(own, [], name);
+  }
+  // The covered bytes need not be a record that passes the inspection on its own.
+  for (const name of ['anotherAlgorithmName', 'anotherCredential', 'anotherPolicy'])
+    assert.deepEqual(readOperationRecord(record(name)), stored, name);
+  assert.throws(() => listed(record('anotherAlgorithmName')), /Only the synthetic Ed25519 fixture is selected/);
+  for (const [name, {tokenDerSha256}] of Object.entries(contentOf.tokens))
+    assert.equal(digest('sha256', base64(contentOf.tokens[name].tokenDerBase64)), tokenDerSha256, name);
 });
 
 test('late token with a backdated genTime breaks the message digest', () => {

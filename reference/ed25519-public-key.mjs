@@ -1,4 +1,4 @@
-import {createPublicKey} from 'node:crypto';
+import {createPublicKey, verify} from 'node:crypto';
 import {types} from 'node:util';
 
 const p = 2n ** 255n - 19n;
@@ -61,17 +61,29 @@ function double([x, y]) {
   return [mod(2n * x * y * invert(1n + t)), mod((y * y + x * x) * invert(1n - t))];
 }
 
+function hasSmallOrder(point) {
+  const [x, y] = double(double(double(point)));
+  return x === 0n && y === 1n;
+}
+
 // Rejects keys for which one signature can verify over unrelated inputs.
 export function ed25519PublicKey(rawBytes, name) {
   const raw = fixedKeyBytes(rawBytes, name, 32, `${name} must be 32 bytes`);
   const point = decodePoint(raw);
   if (point === null)
     throw new TypeError(`${name} is not a canonical Ed25519 point`);
-  const [x, y] = double(double(double(point)));
-  if (x === 0n && y === 1n)
+  if (hasSmallOrder(point))
     throw new TypeError(`${name} has small order`);
   return createPublicKey({key: Buffer.concat([spkiPrefix, raw]),
     format: 'der', type: 'spki'});
+}
+
+// Verifies a 64-byte signature under a key that passed the check above. OpenSSL decides by the
+// equation without the cofactor. Only some versions of Node.js then refuse an R of small order,
+// so this function refuses it in all of them.
+export function verifyEd25519(message, key, signature) {
+  const r = decodePoint(signature.subarray(0, 32));
+  return r !== null && !hasSmallOrder(r) && verify(null, message, key, signature);
 }
 
 export function ed25519SpkiPublicKey(spkiDerBytes, name) {

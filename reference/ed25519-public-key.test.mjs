@@ -73,7 +73,7 @@ test('noncanonical and off-curve encodings import into Node yet fail the key che
 test('identity keys fail the key check whatever the runtime verifier decides', () => {
   assert.notDeepEqual(signingInputs[0], signingInputs[1]);
   const observed = vector.anyInputSignature.observedRuntimeVerification
-    .find(item => item.openssl === process.versions.openssl);
+    .find(item => item.node === process.versions.node);
   for (const hex of vector.anyInputSignature.identityEncodingsHex) {
     const raw = bytes(hex);
     const results = signingInputs.map(input => verify(null, input, nodeKey(raw), anySignature));

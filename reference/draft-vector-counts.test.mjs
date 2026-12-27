@@ -66,6 +66,26 @@ add('source-v6-cose-args-parameter-conditional',
     'lists the # small-order points, # non-canonical encodings and # off-curve encoding',
     smallOrderPoints.length, nonCanonicalEncodings.length, notOnCurve.length);
 }
+{
+  const {keys} = vectorOf('ed25519-public-key-accepted');
+  const mixed = count(keys, ({order}) => order === 'mixed');
+  holds('ed25519-public-key-accepted', '# keys that pass the check, # of prime order and # of mixed order',
+    keys.length, keys.length - mixed, mixed);
+  add('ed25519-public-key-accepted', '# of the seven end with the byte `7f`',
+    count(keys, ({publicKeyHex}) => publicKeyHex.endsWith('7f')));
+}
+{
+  const {cases} = vectorOf('source-v6-cbor-head-forms');
+  holds('source-v6-cbor-head-forms', '# maps, # of which are read', cases.length, count(cases, is('read')));
+}
+{
+  const {cases} = vectorOf('log-proof-artifact-forms');
+  const unread = count(cases, ({expected}) => expected.startsWith('artifact-'));
+  holds('log-proof-artifact-forms', '# copies of the stored proof', cases.length);
+  add('log-proof-artifact-forms', '# of the others are not read', unread);
+  add('log-proof-artifact-forms', 'The other # can be read, and the verification refuses them',
+    cases.length - unread - count(cases, is('verified')));
+}
 add('valid-first-transaction-replacement', 'reuses # independently signed test-root RFC 3161 pairs',
   vectorOf('valid-first-transaction-replacement').transactions.length);
 {
@@ -75,6 +95,15 @@ add('valid-first-transaction-replacement', 'reuses # independently signed test-r
     all.length, count(all, is('covers')), count(all, is('covers-nothing')));
 }
 holds('record-reader-boundaries', '# changed copies of stored records', size('record-reader-boundaries'));
+{
+  const {records, callers, outer, later} = vectorOf('record-form-boundaries');
+  const refused = list => count(list, ({expected}) => expected.startsWith?.('record-'));
+  holds('record-form-boundaries', '# changed copies of covered records, # of which are read',
+    records.length, records.length - refused(records));
+  add('record-form-boundaries', '# decisions compare a log time record', callers.length);
+  add('record-form-boundaries', 'also holds # outer records, # of which are restored, and # later records, # of which is restored',
+    outer.length, count(outer, is('read')), later.length, count(later, is('read')));
+}
 {
   const {cases, refused} = vectorOf('timestamp-accuracy');
   holds('timestamp-accuracy',
@@ -123,6 +152,18 @@ holds('record-reader-boundaries', '# changed copies of stored records', size('re
   const read = count(tokens, ({result}) => result === 'accepted');
   holds('timestamp-token-fields', '# tokens with valid signatures that this reader refuses', tokens.length - read);
   add('timestamp-token-fields', 'each with the name of its rule, and # that it reads', read);
+}
+{
+  const {cases, algorithms, fieldTokens} = vectorOf('timestamp-token-not-read');
+  holds('timestamp-token-not-read', '# chains, none of which counts. In # of them `unread` is true',
+    cases.length, count(cases, ({unread}) => unread));
+  add('timestamp-token-not-read', 'In # others only the two algorithms of the signer change, and `unread` is true in # of these',
+    algorithms.length, count(algorithms, ({unread}) => unread));
+  add('timestamp-token-not-read', 'It also names the limit of # tokens of the timestamp token fields vector',
+    Object.keys(fieldTokens.limits).length);
+  const {supportLists} = vectorOf('support-list-length');
+  holds('support-list-length', '# lists with # or # items in one of the arrays, # of which are read',
+    supportLists.length, 64, 65, count(supportLists, ({result}) => result === 'accepted'));
 }
 {
   const name = 'timestamp-certificate-form', {roots, tokens, cases} = vectorOf(name);
@@ -227,6 +268,17 @@ holds('record-reader-boundaries', '# changed copies of stored records', size('re
   count(superseded, ({stated: was}) => was !== 'read'), count(superseded, ({stated: was}) => was === 'read'));
 }
 {
+  const name = 'timestamp-token-values';
+  const {cases, changed, chains, rsaTstInfos, rsa, rsaCertificates} = vectorOf(name);
+  holds(name, '# ML-DSA-87 tokens over the operation record, # of which are read, # copy of such a token with a '
+    + 'damaged signature, and # chains, # of which count',
+  cases.length, count(cases, is('read')), changed.length, chains.length, count(chains, is('counts')));
+  add(name, 'It also holds # `TSTInfo` values for the reader of the RSA tokens, # of which are read, # RSA '
+    + 'responses, # of which counts, and # certificates of the RSA signer, # of which is read',
+  rsaTstInfos.length, count(rsaTstInfos, is('read')), rsa.length, count(rsa, is('counts')),
+  rsaCertificates.length, count(rsaCertificates, is('read')));
+}
+{
   const {cases, forms} = vectorOf('rsa-timestamp-response');
   holds('rsa-timestamp-response', '# cases, # of which count. OpenSSL `ts -verify` accepts these # too',
     cases.length, count(cases, is('counts')), count(cases, is('counts')));
@@ -239,6 +291,20 @@ holds('record-reader-boundaries', '# changed copies of stored records', size('re
     + 'the two checkpoint signatures', firstToken.length, count(firstToken, is('counts')), checkpoints.length);
   add('classical-evidence-at-a-validation-time', 'with one result for each signature; in # of them both count',
     count(checkpoints, ({expected}) => expected.previous === 'counts' && expected.current === 'counts'));
+}
+{
+  const name = 'rsa-timestamp-certificate-validity';
+  const {cases, withoutValidationTime, periods, certificatePeriods} = vectorOf(name);
+  holds(name, '# cases of this token at a validation time, # of which count, and # for the caller without one',
+    cases.length, count(cases, is('counts')), withoutValidationTime.length);
+  add(name, '# more cases give the callers other periods than those in the response, # of them for the TSA certificate', periods.length,
+    count(periods, item => String(item.signerPeriod) !== String(certificatePeriods.rsa)));
+}
+{
+  const name = 'timestamp-certificate-no-revocation-extension';
+  const {cases} = vectorOf(name);
+  holds(name, '# cases, # with another signer certificate and # with another RSA root', cases.length,
+    count(cases, ({token}) => token), count(cases, ({rsaRoot}) => rsaRoot));
 }
 {
   const {cases} = vectorOf('log-ml-dsa-87-checkpoint-rejections');
@@ -283,6 +349,14 @@ add('ninth snapshot', 'The # cases with a `ninthSnapshot` value',
   const {accepted: kept, rejected} = vectorOf('log-older-proof');
   holds('log-older-proof', '# accepted and # rejected cases', kept.length, rejected.length);
 }
+{
+  const {cases, notes} = vectorOf('log-older-proof-small-trees');
+  holds('log-older-proof-small-trees', '# cases with trees of five to ten entries, # of which are accepted',
+    cases.length, count(cases, is('read')));
+  add('log-older-proof-small-trees', '# cases have an accepted checkpoint of the same size and root, and # have a node',
+    count(cases, is('accepted-not-larger')), count(cases, is('consistency-node')));
+  add('log-older-proof-small-trees', 'The # checkpoints are new signatures', Object.keys(notes).length);
+}
 holds('log-signature-transition', '# cases over sizes three, five and seven', vectorOf('log-signature-transition').cases.length);
 {
   const {cases} = vectorOf('log-key-change'), kept = count(cases, ({expected}) => accepted({expected: expected.change}));
@@ -309,6 +383,78 @@ holds('log-signature-transition', '# cases over sizes three, five and seven', ve
   add('log-time-after-key-end', '# more cases use a larger checkpoint or a key change', stored.length);
   add('log-time-after-key-end', 'the signature counts in # of them',
     count(stored, ({expected}) => Object.values(expected).includes('counts')));
+}
+{
+  const name = 'jws-signature-at-a-validation-time', {cases} = vectorOf(name);
+  const only = (one, other) => count(cases, ({expected}) => expected[one] === 'counts' && expected[other] !== 'counts');
+  const counts = one => count(cases, ({expected}) => expected[one] === 'counts');
+  holds(name, '# cases, each with both results', cases.length);
+  add(name, 'The JWS signature counts in # of them and the RSA token in #', counts('jwsSignature'), counts('firstToken'));
+  add(name, 'In # cases only the JWS signature counts, and in # only the RSA token',
+    only('jwsSignature', 'firstToken'), only('firstToken', 'jwsSignature'));
+  add(name, 'In # cases two rules of the caller for the JWS signature fail',
+    cases.length - cases.findIndex(({id}) => id === 'no-evidence-and-form'));
+}
+{
+  const name = 'jws-verification', {cases, laterRules} = vectorOf(name);
+  holds(name, '# cases of this caller, # of which count', cases.length,
+    count(cases, ({expected}) => expected === 'counts'));
+  add(name, 'In # cases a token in time covers the snapshot and the key that the caller holds',
+    count(cases, ({id, evidence}) => evidence?.record === id));
+  add(name, 'In # cases two rules fail', count(cases, ({id}) => /^jws-not-(read|verified)-and-/.test(id)));
+  add(name, 'each of the # other results of the caller', Object.keys(laterRules).length);
+}
+{
+  const name = 'jws-signature-beside-the-rsa-token', {cases, combinations} = vectorOf(name);
+  holds(name, '# cases, in all of which the JWS signature counts', cases.length);
+  assert(cases.every(({expected}) => expected.jwsSignature === 'counts'));
+  add(name, 'In # of them the RSA response in `S1` is a changed copy', count(cases, ({rsaTokenIsValid}) => !rsaTokenIsValid));
+  add(name, 'refuses these #', count(cases, ({rsaTokenIsValid}) => !rsaTokenIsValid));
+  add(name, 'In # other cases the ML-DSA-87 token is from around the end', count(cases, ({testDeadline}) => testDeadline));
+  const of = file => combinations.filter(({vector}) => vector === file + '.json');
+  const total = (list, ...results) => list.reduce((sum, item) => sum + (results.length === 0 ? item.count :
+    results.reduce((part, result) => part + (item.results[result] ?? 0), 0)), 0);
+  const [verified, timed, own] = ['jws-verification', 'jws-signature-at-a-validation-time', name].map(of);
+  add(name, 'results of this caller for # records', combinations.length);
+  add(name, '# are the records of the JWS verification vector with # combinations. Of these, # stop at the snapshot or the key in the record, and # counts',
+    verified.length, total(verified), total(verified, 'snapshot-not-covered', 'jws-key-not-covered'), total(verified, 'counts'));
+  add(name, 'that covers the snapshot, the root and the key has #, of which # count', total(timed), total(timed, 'counts'));
+  add(name, 'The last record has # with new tokens', total(own));
+}
+{
+  const name = 'operation-record-content', {cases} = vectorOf(name);
+  holds(name, '# cases, each with the results of both callers', cases.length);
+  add(name, 'The signature counts in # of them without a validation time and in # with one',
+    count(cases, ({expected}) => expected.withoutAValidationTime),
+    count(cases, ({expected}) => expected.atTheValidationTime === 'counts'));
+  add(name, 'In # cases two rules of the caller with a validation time fail',
+    cases.length - cases.findIndex(({id}) => id === 'no-evidence-and-form'));
+}
+{
+  const name = 'ed25519-signature-equation', {cases, checkpoints} = vectorOf(name);
+  const met = count(cases, ({equations}) => equations.withoutCofactor), valid = count(cases, is(true));
+  holds(name, '# signatures of an operation and # pairs of checkpoint signatures', cases.length, checkpoints.length);
+  add(name, '# of the # are valid here', valid, cases.length);
+  add(name, '# meet the equation with the cofactor and # the one without it, and # of those # have an `R` of small order',
+    count(cases, ({equations}) => equations.withCofactor), met, met - valid, met);
+}
+{
+  const {cases} = vectorOf('ed25519-identity-key');
+  const different = member => new Set(cases.map(item => item[member])).size;
+  holds('ed25519-identity-key', '# cases, the # encodings of the identity at each of the # places',
+    cases.length, different('publicKeyHex'), different('place'));
+}
+{
+  const {cases} = vectorOf('log-checkpoint-size-digits');
+  holds('log-checkpoint-size-digits', '# checkpoints with sizes of #, # and # digits', cases.length, ...cases.map(item => item.count));
+}
+{
+  const vector = vectorOf('caller-rule-order');
+  const alone = vector.jwsSignature.length + vector.storedEnd.length +
+    count(vector.logTime, ({id}) => id.startsWith('record-with-'));
+  holds('caller-rule-order', '# cases for the example callers', size('caller-rule-order'));
+  add('caller-rule-order', 'In # of them two rules fail and every rule between them holds', size('caller-rule-order') - alone);
+  add('caller-rule-order', 'The other # hold conditions of three callers', alone);
 }
 
 test('the draft states the counts of its vectors', async context => {
@@ -338,17 +484,33 @@ test('the draft and the README state the counts of the second reader', () => {
   each('# cases of the log time vector', size('log-time-coverage'));
   for (const [title, name] of [['stored record proof', 'log-record-older'],
     ['covered record form', 'covered-record-form'], ['record reader boundary', 'record-reader-boundaries'],
-    ['token chain', 'timestamp-token-chain'], ['log key end', 'log-time-after-key-end'],
+    ['record form boundary', 'record-form-boundaries'], ['small tree', 'log-older-proof-small-trees'],
+    ['artifact form', 'log-proof-artifact-forms'], ['CBOR head', 'source-v6-cbor-head-forms'],
+    ['token chain', 'timestamp-token-chain'], ['support list length', 'support-list-length'], ['log key end', 'log-time-after-key-end'],
+    ['caller rule order', 'caller-rule-order'], ['JWS signature', 'jws-signature-at-a-validation-time'],
+    ['JWS verification', 'jws-verification'], ['JWS beside RSA token', 'jws-signature-beside-the-rsa-token'],
+    ['checkpoint size', 'log-checkpoint-size-digits'], ['operation record', 'operation-record-content'],
+    ['signature equation', 'ed25519-signature-equation'], ['accepted key', 'ed25519-public-key-accepted'],
+    ['identity key', 'ed25519-identity-key'],
     ['validation time', 'classical-evidence-at-a-validation-time'],
+    ['RSA certificate validity', 'rsa-timestamp-certificate-validity'],
+    ['no revocation extension', 'timestamp-certificate-no-revocation-extension'],
     ['revoked certificate', 'timestamp-certificate-revoked'], ['signer certificate', 'timestamp-signer-certificate'],
     ['certificate purpose', 'timestamp-certificate-purpose'], ['certificate form', 'timestamp-certificate-form'],
     ['RSA root form', 'rsa-timestamp-root-form'], ['critical extension', 'timestamp-certificate-critical-extension'],
     ['key usage', 'timestamp-certificate-key-usage'], ['key usage encoding', 'timestamp-key-usage-encoding'],
-    ['token version', 'timestamp-token-versions'], ['signed attribute', 'timestamp-signed-attributes'],
+    ['token version', 'timestamp-token-versions'], ['token value', 'timestamp-token-values'],
+    ['signed attribute', 'timestamp-signed-attributes'],
     ['RSA response', 'rsa-timestamp-response']])
     each(`# of the ${title} vector`, size(name));
+  // With the tokens of the token fields vector as chains of one
+  each('# of the token limit vector', size('timestamp-token-not-read') + size('timestamp-token-fields'));
   assert.deepEqual(stated(parts, 'the # and # results in `cases`'),
     ['first-token-renewal', 'log-checkpoint-coverage'].map(name => vectorOf(name).cases.length));
+  const {rawKey, syntheticCoseKey, syntheticSignature} = vectorOf('ed25519-key-admission');
+  each('# of the key admission vector', [rawKey, syntheticCoseKey, syntheticSignature]
+    .reduce((sum, group) => sum + Object.keys(group).length, 0));
+  each('# of the key boundary vector', size('ed25519-public-key-boundary'));
   // Every number of the list, so that a wrong one that has no line above changes the sum
   const vectors = /two form vectors and six log vectors|in nine vectors/g;
   const numbers = parts.replace(vectors, '').match(/\b\d+\b|\bnine and twelve\b/g);
@@ -369,6 +531,11 @@ test('the README states the counts of its vectors', () => {
     vectorOf('source-v6-ml-dsa-example').possiblePairs);
   compared('lists # results of earlier vectors that this rule changes',
     vectorOf('timestamp-certificate-critical-extension').superseded.length);
+  {
+    const {keys} = vectorOf('ed25519-public-key-accepted');
+    compared('adds # keys that a simplified check can refuse, # of them of mixed order',
+      keys.length, count(keys, ({order}) => order === 'mixed'));
+  }
   const reader = text('tools/second-reader/compare.py');
   const compares = new Set([...reader.matchAll(/^(?:    |GROUPS\[)'([\w-]+)\.json'(?:: \(|\] = )/gm)].map(([, name]) => name));
   compared('compares its results with # of the vectors', compares.size);

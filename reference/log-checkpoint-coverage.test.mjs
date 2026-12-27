@@ -12,7 +12,9 @@ const vector = load('log-checkpoint-coverage.json');
 const form = load('timestamp-token-form.json');
 const timed = load('classical-evidence-at-a-validation-time.json');
 const revoked = load('timestamp-certificate-revoked.json');
+const ruleOrder = load('caller-rule-order.json');
 const recordForm = load('covered-record-form.json');
+const boundaries = load('record-form-boundaries.json');
 const validity = load('timestamp-certificate-validity.json');
 const log = load('log-proof.json');
 const policy = load('log-test-policy.json');
@@ -56,6 +58,8 @@ function contents(bytes) {
 function named(name) {
   if (name === 'changedSignatureLine') return {token: form.changedSignatureLine,
     bytes: base64(form.covered[name].bytesBase64), root: base64(form.trustAnchorDerBase64)};
+  if (Object.hasOwn(boundaries.tokens, name)) return {token: boundaries.tokens[name],
+    bytes: base64(boundaries.recordsBase64[name]), root: base64(boundaries.rootsDerBase64.root)};
   const formed = recordForm.checkpoints.find(({id}) => id === name);
   if (formed) return {token: formed.token, bytes: base64(formed.recordBase64),
     root: base64(recordForm.trustAnchorDerBase64)};
@@ -79,6 +83,14 @@ function counts({noteSha256}, tokens, deadline = vector.classicalDeadline) {
       notes.some(note => digest('sha256', note) === noteSha256);
   });
 }
+
+test('a checkpoint record without notes covers no checkpoint signature', () => {
+  const items = boundaries.callers.filter(({caller}) => caller === 'checkpoints');
+  assert.equal(items.length, 2);
+  for (const {id, evidence, expected} of items)
+    assert.deepEqual({previous: counts(verified.previous, [evidence.record]),
+      current: counts(verified.current, [evidence.record])}, expected, id);
+});
 
 // Example caller with a validation time, for one listed signature and the chain of tokens
 // that the caller gives for it. The two signatures can have the same chain or one each.
@@ -111,6 +123,13 @@ test('a revoked certificate decides only on the checkpoint signature of its chai
       Object.fromEntries(['previous', 'current'].map(name => [name, countsAt(verified[name],
         {...chainInput(revoked, evidence[name], named), revocations: revocationInput(revoked, revocations)},
         validationTime)])), expected));
+});
+
+test('the first rule that fails gives the result of a checkpoint signature', async context => {
+  const named = {signatureOnly: coveredBytes('signatureOnly')};
+  for (const {id, validationTime, evidence, expected} of ruleOrder.checkpoints)
+    await context.test(id, () => assert.deepEqual(Object.values(verified).map(signature =>
+      countsAt(signature, chainInput(ruleOrder, evidence, named), validationTime)), [expected, expected]));
 });
 
 test('the result lists the previous checkpoint signature before the current one', () => {

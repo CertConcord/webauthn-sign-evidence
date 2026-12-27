@@ -11,6 +11,7 @@ import {chainInput, revocationInput, tokenChain} from './token-chain.mjs';
 const read = name => readFileSync(new URL('../vectors/' + name, import.meta.url));
 const vector = JSON.parse(read('timestamp-token-chain.json'));
 const revoked = JSON.parse(read('timestamp-certificate-revoked.json'));
+const ruleOrder = JSON.parse(read('caller-rule-order.json'));
 const operation = read('operation-evidence.json');
 const base64 = value => Buffer.from(value, 'base64');
 const sha256 = bytes => createHash('sha256').update(bytes).digest('hex');
@@ -37,6 +38,28 @@ test('a revoked certificate decides on the tokens under it or under its key', as
     await context.test(id, () => assert.equal(chainResult({validationTime,
       ...chainInput(revoked, evidence, {operation}), deadline: revoked.operationDeadline,
       revocations: revocationInput(revoked, revocations)}), expected));
+});
+
+test('the first rule that fails gives the result of a chain', async context => {
+  const sources = {'timestamp-token-chain.json': vector, 'timestamp-certificate-revoked.json': revoked};
+  const named = {operation, atTheDeadline: base64(ruleOrder.recordsBase64.atTheDeadline)};
+  for (const {id, vector: name, validationTime, evidence, revocations, expected} of ruleOrder.chains)
+    await context.test(id, () => assert.equal(chainResult({validationTime,
+      ...chainInput(sources[name], evidence, named), deadline: vector.classicalDeadline,
+      revocations: revocationInput(sources[name], revocations)}), expected));
+});
+
+test('the vector of caller rules states synthetic times, and each new token is valid over its record', () => {
+  assert.deepEqual([ruleOrder.issuedByTsa, ruleOrder.timesAreSynthetic], [false, true]);
+  const {covered} = JSON.parse(read('first-token-renewal.json'));
+  const checkpoint = JSON.parse(read('log-checkpoint-coverage.json')).covered.signatureOnly;
+  for (const [name, {record, genTime, tokenDerBase64, tokenDerSha256}] of Object.entries(ruleOrder.tokens)) {
+    const bytes = base64(tokenDerBase64);
+    assert.equal(sha256(bytes), tokenDerSha256, name);
+    const over = ruleOrder.recordsBase64[record] ??
+      (record === 'signatureOnly' ? checkpoint : covered[record]).bytesBase64;
+    assert.equal(checkFixedToken(bytes, base64(over), base64(ruleOrder.rootsDerBase64.root)).genTime, genTime, name);
+  }
 });
 
 test('the vector of revoked certificates states synthetic times and the hash of each token', () => {

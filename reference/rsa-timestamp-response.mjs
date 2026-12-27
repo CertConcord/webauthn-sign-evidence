@@ -1,7 +1,7 @@
 // Shared by the tests that read the RSA timestamp responses; no reference module imports it.
 import {X509Certificate, createHash, createPublicKey, verify} from 'node:crypto';
 import {certificateForm, checkAlgorithmProtection, checkPurpose, checkValueCounts, elements,
-  inOrder, integer, timeMicros} from './fixed-timestamp-token.mjs';
+  inOrder, integer, objectIdentifier, timeMicros} from './fixed-timestamp-token.mjs';
 
 const digest = (algorithm, value) => createHash(algorithm).update(value).digest('hex');
 const rawHex = node => node.raw.toString('hex');
@@ -44,7 +44,8 @@ function fields(bytes, rule, ...tags) {
 export const sameKeyIdentifier = ({authorityKey}, {subjectKey}) =>
   !authorityKey || !subjectKey || authorityKey.equals(subjectKey);
 
-// The certificate, which the root has issued. Both must have the form that the draft gives.
+// The certificate, which the root has issued, and the validity periods of the two. Both must have
+// the form that the draft gives.
 function issued(certificate, root) {
   const [signerForm, rootForm] =
     [certificate, root].map(bytes => certificateForm(bytes, {rsa: true}));
@@ -52,27 +53,39 @@ function issued(certificate, root) {
     sameKeyIdentifier(signerForm, rootForm));
   const key = createPublicKey({key: rootForm.publicKey, format: 'der', type: 'spki'});
   must(verify('sha256', signerForm.signed, key, signerForm.signature));
-  return new X509Certificate(certificate);
+  return {signer: new X509Certificate(certificate), validity: [signerForm.validity, rootForm.validity]};
 }
 
-// Reads the TSTInfo of an RSA token over the covered bytes. A test can call it without a signature.
-export function readRsaTstInfo(bytes, covered) {
+// Reads the TSTInfo of an RSA token over the covered bytes. The subject is that of the certificate
+// of its signer, as DER. A test can call it without a signature.
+export function readRsaTstInfo(bytes, covered, subject) {
   const [tstInfo] = fields(bytes, 'token-form', 0x30);
-  const [version, policy, imprint, , genTime, accuracy, , nonce] =
+  const [version, policy, imprint, serialNumber, genTime, accuracy, ordering, nonce, tsa] =
     fields(tstInfo.content, 'token-form', 0x02, 0x06, 0x30, 0x02, 0x18, 0x30, 0x01, [0x02], 0xa0);
   // RFC 3161 section 2.4.2 defines only version 1.
   must(rawHex(version) === '020101', 'token-form');
   must(rawHex(accuracy) === '3003020101', 'token-form');
+  attempt('token-form', () => {
+    objectIdentifier(policy);
+    integer(serialNumber);
+    if (nonce) integer(nonce);
+  });
+  // DER writes TRUE as ff and leaves out the default, which is FALSE.
+  must(rawHex(ordering) === '0101ff', 'token-form');
   const micros = attempt('token-form', () => timeMicros(genTime.content.toString('latin1')));
   must(rawHex(imprint) === `3031300d${SHA256}05000420` + digest('sha256', covered), 'imprint');
+  // The form of the certificate allows no subjectAltName, so the subject is its only subject name.
+  const [name] = fields(tsa.content, 'tsa-name', 0xa4);
+  must(name.content.equals(subject), 'tsa-name');
   return {policy, imprint, nonce, micros};
 }
 
 // Reads one of the stored RSA responses, or a changed copy, by the rules in the draft. An
 // error has the name of the first rule that fails. The root is the DER bytes of the certificate
 // that the caller has configured, so that also bytes after it are seen. This is no general RFC
-// 3161 verifier: it returns the certificate of the signer, but compares no time with its
-// validity period and does not read its revocation.
+// 3161 verifier: it returns the certificate of the signer and the validity periods of this
+// certificate and of the root, but compares no time with them and does not read a revocation.
+// The caller compares them with withinValidity, as for an ML-DSA-87 token.
 export function readRsaResponse({response, request, covered, root}) {
   const [reply] = fields(response, 'response-form', 0x30);
   const [info, token] = fields(reply.content, 'response-form', 0x30, [0x30]);
@@ -107,12 +120,12 @@ export function readRsaResponse({response, request, covered, root}) {
     'signer-algorithm');
   must(rawHex(signatureAlgorithm) === RSA, 'signer-algorithm');
 
-  const [serialNumber, , issuer] = signedFields;
+  const [serialNumber, , issuer, , subject] = signedFields;
   must(name.content.equals(Buffer.concat([issuer.raw, serialNumber.raw])), 'signer-name');
   // Before the chain, so that changed copies of the stored certificate can test this rule.
   attempt('certificate-purpose',
     () => checkPurpose(Buffer.concat(signedFields.slice(6).map(node => node.raw)), {rsa: true}));
-  const signer = attempt('certificate-chain', () => issued(certificate.raw, root));
+  const {signer, validity} = attempt('certificate-chain', () => issued(certificate.raw, root));
 
   const list = attempt('signed-attributes', () => elements(attributes.content)).map(node => {
     const [attribute] = fields(node.raw, 'signed-attributes', 0x30);
@@ -141,7 +154,7 @@ export function readRsaResponse({response, request, covered, root}) {
   signedBytes[0] = 0x31;
   must(verify('sha256', signedBytes, signer.publicKey, signature.content), 'signature');
 
-  const {policy, imprint, nonce, micros} = readRsaTstInfo(signedContent, covered);
+  const {policy, imprint, nonce, micros} = readRsaTstInfo(signedContent, covered, subject.raw);
 
   const [asked] = fields(request, 'request-form', 0x30);
   const [version, askedImprint, askedPolicy, askedNonce, certReq] =
@@ -151,5 +164,5 @@ export function readRsaResponse({response, request, covered, root}) {
   must(!askedNonce || nonce && askedNonce.raw.equals(nonce.raw), 'request-nonce');
   must(!askedPolicy || askedPolicy.raw.equals(policy.raw), 'request-policy');
   return {signer, signature: signature.content, genTime: Number(micros / 1000n),
-    latest: micros + 1000000n};
+    genTimeMicros: micros, accuracyMicros: 1000000n, latest: micros + 1000000n, validity};
 }

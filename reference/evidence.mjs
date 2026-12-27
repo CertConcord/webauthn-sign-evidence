@@ -1,5 +1,5 @@
-import {createHash, verify} from 'node:crypto';
-import {ed25519PublicKey} from './ed25519-public-key.mjs';
+import {createHash} from 'node:crypto';
+import {ed25519PublicKey, verifyEd25519} from './ed25519-public-key.mjs';
 
 const cosePrefix = Buffer.from('a4010103272006215820', 'hex');
 const hex = value => {
@@ -30,7 +30,7 @@ export function inspectSyntheticOperation(record, requiredPolicy, verifierFacts 
     throw new TypeError('Expected nonempty lowercase octet hex');
   // Only a 64-byte signature is decoded, once, for verification and listing.
   const signature = signatureHex.length === 128 ? hex(signatureHex) : null;
-  const signatureMathValid = signature !== null && verify(null, tbs, key, signature);
+  const signatureMathValid = signature !== null && verifyEd25519(tbs, key, signature);
   // The recorded request is evidence, not the verifier's policy authority.
   if (requiredPolicy === null || typeof requiredPolicy !== 'object' ||
       Array.isArray(requiredPolicy))

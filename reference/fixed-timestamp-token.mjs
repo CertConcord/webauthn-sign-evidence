@@ -26,14 +26,52 @@ export function elements(bytes) {
   return result;
 }
 
+// Without deepEqual, whose message for two long lists can take many seconds.
+const same = (list, other) =>
+  list.length === other.length && list.every((item, at) => item === other[at]);
+const hasTags = (list, ...tags) => same(list.map(item => item.tag), tags);
+
 export function open(node, ...tags) {
   const list = elements(node.content);
-  assert.deepEqual(list.map(item => item.tag), tags, 'DER structure');
+  assert(hasTags(list, ...tags), 'DER structure');
   return list;
+}
+
+// The forms that a standard allows and this reader does not read. If the first rule that fails
+// is one of them, the error has its name in limit. Any other error, also one of Node.js, has none.
+export const limits = Object.freeze(['no-certificates', 'more-certificates', 'crls',
+  'more-signer-infos', 'signer-key-identifier', 'unsigned-attributes', 'digest-algorithm',
+  'signature-algorithm', 'more-certificate-identifiers', 'certificate-identifier-hash',
+  'signing-certificate-v1', 'certificate-extension', 'certificate-name-string',
+  'no-nonce', 'ordering', 'tsa', 'extensions', 'imprint-algorithm']);
+
+const withLimit = (error, limit) => limits.includes(limit) ? Object.assign(error, {limit}) : error;
+
+// Refuses unless the condition holds. limitOf gives the name of the limit, if it is one; input
+// that it cannot read is no limit.
+function check(condition, message, limitOf) {
+  if (condition) return;
+  let limit;
+  try {
+    limit = limitOf();
+  } catch {
+    limit = undefined;
+  }
+  throw withLimit(new assert.AssertionError({message}), limit);
 }
 
 const SHA512 = '300b0609608648016503040203';
 const ML_DSA_87 = '300b0609608648016503040313';
+const SHA3_512 = '300b060960864801650304020a';
+const SHAKE256 = '300b060960864801650304020c';
+// RFC 9882, table 1: SHA-384 and SHA3-384 too for ML-DSA-65, and for ML-DSA-44 also SHA-256,
+// SHA3-256 and SHAKE128
+const FOR_ML_DSA_65 = [SHA512, SHA3_512, SHAKE256,
+  '300b0609608648016503040202', '300b0609608648016503040209'];
+const OTHER_ML_DSA = new Map([
+  ['300b0609608648016503040312', FOR_ML_DSA_65],
+  ['300b0609608648016503040311', [...FOR_ML_DSA_65, '300b0609608648016503040201',
+    '300b0609608648016503040208', '300b060960864801650304020b']]]);
 const TST_INFO = '060b2a864886f70d0109100104';
 const SIGNING_CERTIFICATE = '060b2a864886f70d010910020c';
 const SIGNING_CERTIFICATE_V2 = '060b2a864886f70d010910022f';
@@ -67,13 +105,13 @@ function only(bytes, tag) {
 function named(error, step) {
   try {
     return step();
-  } catch {
-    throw new Error(error);
+  } catch (cause) {
+    throw withLimit(new Error(error), cause?.limit);
   }
 }
 
 // An object identifier: each number ends, and none starts with a zero byte 0x80.
-function objectIdentifier(node) {
+export function objectIdentifier(node) {
   assert(node.tag === 0x06 &&
     /^(?:(?!80)(?:[89a-f][0-9a-f])*[0-7][0-9a-f])+$/.test(node.content.toString('hex')));
 }
@@ -94,8 +132,10 @@ function checkName(node) {
       objectIdentifier(type);
       assert(rest.length === 0 && value.content.length > 0);
       if (value.tag === 0x0c) utf8.decode(value.content);
-      else assert(value.tag === 0x13 &&
-        /^[A-Za-z0-9 '()+,\-./:=?]+$/.test(value.content.toString('latin1')));
+      // RFC 5280 section 4.1.2.4: TeletexString, UniversalString and BMPString in older names
+      else check(value.tag === 0x13 &&
+        /^[A-Za-z0-9 '()+,\-./:=?]+$/.test(value.content.toString('latin1')), 'name string',
+      () => [0x14, 0x1c, 0x1e].includes(value.tag) && 'certificate-name-string');
     }
   }
 }
@@ -154,7 +194,8 @@ function readExtensions(field, rsa) {
       authorityKey = only(only(value, 0x30), 0x80);
       assert(authorityKey.length > 0);
     } else {
-      assert(!type.content.toString('hex').startsWith('551d'));
+      check(!type.content.toString('hex').startsWith('551d'), 'extension',
+        () => 'certificate-extension');
     }
   }
   // Without a key usage extension the key may sign certificates; with one, bit 5 decides. The
@@ -280,7 +321,7 @@ export function checkAlgorithmProtection(attributes, digestAlgorithm, signatureA
   for (const type of ALGORITHM_PROTECTION) {
     if (!attributes.has(type)) continue;
     const [statedDigest, statedSignature] = open({content: only(attributes.get(type), 0x30)}, 0x30, 0xa1);
-    assert.deepEqual(withoutNull(statedDigest), withoutNull(digestAlgorithm));
+    assert(same(withoutNull(statedDigest), withoutNull(digestAlgorithm)));
     assert(statedSignature.content.equals(signatureAlgorithm.content));
   }
 }
@@ -291,12 +332,26 @@ export function checkAlgorithmProtection(attributes, digestAlgorithm, signatureA
 // version of the attribute must be absent, because this reader does not compare it.
 function checkIdentifier(attributes, certificate, {issuer, serialNumber}) {
   const attribute = attributes.get(SIGNING_CERTIFICATE_V2);
-  assert(attribute, 'no certificate identifier');
-  assert(!attributes.has(SIGNING_CERTIFICATE), 'certificate identifier form');
+  const first = attributes.has(SIGNING_CERTIFICATE);
+  check(attribute, 'no certificate identifier', () => first && 'signing-certificate-v1');
+  check(!first, 'certificate identifier form', () => 'signing-certificate-v1');
   let hash, name, issuerName, serial;
-  try {
-    const parts = elements(only(only(only(attribute, 0x30), 0x30), 0x30));
+  named('certificate identifier form', () => {
+    const [identifiers, ...policies] = elements(only(attribute, 0x30));
+    assert(identifiers.tag === 0x30);
+    const list = elements(identifiers.content);
+    check(policies.length === 0 && hasTags(list, 0x30), 'one identifier',
+      () => list.length > 0 && list.every(node => node.tag === 0x30) &&
+        (policies.length === 0 || hasTags(policies, 0x30)) && 'more-certificate-identifiers');
+    const parts = elements(list[0].content);
     [hash, name] = parts;
+    // DER leaves out the default, which is SHA-256.
+    check(hash.tag !== 0x30, 'hash algorithm', () => {
+      const [algorithm] = elements(hash.content);
+      objectIdentifier(algorithm);
+      return parts[1].tag === 0x04 && rawHex(algorithm) !== '0609608648016503040201' &&
+        'certificate-identifier-hash';
+    });
     assert(hash.tag === 0x04 && parts.length <= 2);
     if (name) {
       assert(name.tag === 0x30);
@@ -305,9 +360,7 @@ function checkIdentifier(attributes, certificate, {issuer, serialNumber}) {
       issuerName = only(names.content, 0xa4);
       serial = number.raw;
     }
-  } catch {
-    throw new Error('certificate identifier form');
-  }
+  });
   assert(hash.content.toString('hex') === digest('sha256', certificate.raw),
     'identifier of another certificate');
   assert(!name || issuerName.equals(issuer) && serial.equals(serialNumber),
@@ -376,12 +429,60 @@ export function withinValidity(result, policyAccuracyMicros = null) {
     notBefore <= result.genTimeMicros && latest <= notAfter);
 }
 
+// The limits in the fields of a token. Each function gets elements that the reader refuses, and
+// gives the name of the limit or another value.
+const tagsOf = list => list.map(node => node.tag.toString(16)).join();
+const signedDataLimit = list => new Map([['2,31,30,31', 'no-certificates'],
+  ['2,31,30,a1,31', 'no-certificates'], ['2,31,30,a0,a1,31', 'crls']]).get(tagsOf(list));
+
+// RFC 3161 allows only signatures of the TSA, so all must name one signer.
+function signerInfosLimit(list) {
+  const [first, ...others] = list.map(node => elements(only(node.raw, 0x30))[1].raw);
+  return others.length > 0 && others.every(name => name.equals(first)) && 'more-signer-infos';
+}
+
+function signerInfoLimit(list) {
+  // RFC 5652 section 5.3: version 3 for a key identifier
+  if (/^2,80,30,a0,30,4(?:,a1)?$/.test(tagsOf(list)))
+    return rawHex(list[0]) === '020103' && 'signer-key-identifier';
+  return tagsOf(list) === '2,30,30,a0,30,4,a1' && 'unsigned-attributes';
+}
+
+function algorithmLimit(digestAlgorithm, signatureAlgorithm) {
+  const [stated, signing] = [digestAlgorithm, signatureAlgorithm].map(rawHex);
+  if (signing !== ML_DSA_87)
+    return OTHER_ML_DSA.get(signing).includes(stated) && 'signature-algorithm';
+  return [SHA3_512, SHAKE256].includes(stated) && 'digest-algorithm';
+}
+
+// DER leaves out an ordering of FALSE. A critical extension that is not read must be refused, so
+// it is no limit.
+function tstInfoLimit(list) {
+  if (!/^2,6,30,2,18(?:,30)?(?:,1)?(?:,2)?(?:,a0)?(?:,a1)?$/.test(tagsOf(list))) return undefined;
+  const [ordering, tsa, extensions] =
+    [0x01, 0xa0, 0xa1].map(tag => list.find(node => node.tag === tag));
+  if (ordering && rawHex(ordering) !== '0101ff') return undefined;
+  if (extensions) {
+    const each = elements(extensions.content);
+    if (each.length === 0 ||
+      !each.every(node => hasTags(elements(only(node.raw, 0x30)), 0x06, 0x04))) return undefined;
+  }
+  return ordering ? 'ordering' : tsa ? 'tsa' : extensions ? 'extensions' : 'no-nonce';
+}
+
+function imprintLimit(node) {
+  const [algorithm, hash] = open(node, 0x30, 0x04);
+  return hash.content.length === 64 &&
+    [SHA3_512, '300d06096086480165030402030500'].includes(rawHex(algorithm)) && 'imprint-algorithm';
+}
+
 // Reads the synthetic tokens of this package for its tests. It is not a general RFC 3161
 // verifier. It does not read requests, policies, serial numbers, the nonce value, the set of
 // digest algorithms or the values of signed attributes other than content-type,
 // message-digest, the certificate identifier and the algorithm protection. It returns the
 // signer certificate, and the validity periods of this certificate and of the root in this
-// order, which the caller applies with withinValidity.
+// order, which the caller applies with withinValidity. The error can name one of the limits: one
+// before no-nonce says nothing about the signature, and from there on the signature has verified.
 export function checkFixedToken(token, coveredBytes, anchorBytes) {
   const [contentInfo, ...trailing] = elements(token);
   assert.equal(trailing.length, 0, 'trailing token bytes');
@@ -389,21 +490,31 @@ export function checkFixedToken(token, coveredBytes, anchorBytes) {
   const [contentType, wrapped] = open(contentInfo, 0x06, 0xa0);
   assert.equal(rawHex(contentType), '06092a864886f70d010702', 'signed-data');
   const [signedData] = open(wrapped, 0x30);
-  const [dataVersion, , encapsulated, certificates, signerInfos] =
-    open(signedData, 0x02, 0x31, 0x30, 0xa0, 0x31);
+  const dataParts = elements(signedData.content);
+  check(hasTags(dataParts, 0x02, 0x31, 0x30, 0xa0, 0x31), 'DER structure',
+    () => signedDataLimit(dataParts));
+  const [dataVersion, , encapsulated, certificates, signerInfos] = dataParts;
   // RFC 5652 section 5.1: 3 for content that is not id-data
   assert.equal(rawHex(dataVersion), '020103', 'signed data version');
   const [eContentType, eContent] = open(encapsulated, 0x06, 0xa0);
   assert.equal(rawHex(eContentType), TST_INFO, 'eContentType');
   const [{content: info}] = open(eContent, 0x04);
-  const [certificateNode] = open(certificates, 0x30);
-  const [signerInfo] = open(signerInfos, 0x30);
+  const certificateNodes = elements(certificates.content);
+  check(hasTags(certificateNodes, 0x30), 'DER structure', () => certificateNodes.length === 0 ?
+    'no-certificates' : certificateNodes.every(node => node.tag === 0x30) && 'more-certificates');
+  const [certificateNode] = certificateNodes;
+  const signerNodes = elements(signerInfos.content);
+  check(hasTags(signerNodes, 0x30), 'DER structure', () => signerInfosLimit(signerNodes));
+  const signerParts = elements(signerNodes[0].content);
+  check(hasTags(signerParts, 0x02, 0x30, 0x30, 0xa0, 0x30, 0x04), 'DER structure',
+    () => signerInfoLimit(signerParts));
   const [signerVersion, signerName, digestAlgorithm, signedAttributes, signatureAlgorithm,
-    signature] = open(signerInfo, 0x02, 0x30, 0x30, 0xa0, 0x30, 0x04);
+    signature] = signerParts;
   // RFC 5652 section 5.3: 1 for a signer named by issuer and serial number
   assert.equal(rawHex(signerVersion), '020101', 'signer version');
-  assert.equal(rawHex(digestAlgorithm), SHA512, 'digest algorithm');
-  assert.equal(rawHex(signatureAlgorithm), ML_DSA_87, 'signature algorithm');
+  const algorithm = () => algorithmLimit(digestAlgorithm, signatureAlgorithm);
+  check(rawHex(digestAlgorithm) === SHA512, 'digest algorithm', algorithm);
+  check(rawHex(signatureAlgorithm) === ML_DSA_87, 'signature algorithm', algorithm);
 
   const [[signer, signerForm], [root, rootForm]] =
     [[certificateNode.raw, 'signer'], [anchorBytes, 'root']].map(([bytes, whose]) => {
@@ -448,13 +559,19 @@ export function checkFixedToken(token, coveredBytes, anchorBytes) {
   const [tstInfo] = open({content: info}, 0x30);
   const fields = elements(tstInfo.content);
   const hasAccuracy = fields[5]?.tag === 0x30;
-  assert.deepEqual(fields.map(item => item.tag),
-    [0x02, 0x06, 0x30, 0x02, 0x18, ...(hasAccuracy ? [0x30] : []), 0x02], 'DER structure');
-  const [infoVersion, , messageImprint, , genTime, accuracy] = fields;
+  check(hasTags(fields, 0x02, 0x06, 0x30, 0x02, 0x18, ...(hasAccuracy ? [0x30] : []), 0x02),
+    'DER structure', () => tstInfoLimit(fields));
+  const [infoVersion, policy, messageImprint, serialNumber, genTime, accuracy] = fields;
   // RFC 3161 section 2.4.2 defines only version 1.
   assert.equal(rawHex(infoVersion), '020101', 'TSTInfo version');
-  assert.equal(rawHex(messageImprint), '304f' + SHA512 + '0440' + digest('sha512', coveredBytes),
-    'message imprint');
+  // RFC 3161 section 2.4.2 requires DER, and gives the two numbers no sign and no size.
+  named('DER structure', () => {
+    objectIdentifier(policy);
+    integer(serialNumber);
+    integer(fields.at(-1));
+  });
+  check(rawHex(messageImprint) === '304f' + SHA512 + '0440' + digest('sha512', coveredBytes),
+    'message imprint', () => imprintLimit(messageImprint));
   // Node's ascii decoder clears the high bit of each byte; latin1 keeps it.
   const text = genTime.content.toString('latin1');
   assert(!text.startsWith('0000'), 'genTime');

@@ -39,6 +39,39 @@ PUBLIC_KEY = oid('30820a32') + ALGORITHM + oid('03820a2100')
 RSA_SIGNING = oid('300d06092a864886f70d01010b0500')
 RSA_KEY = oid('300d06092a864886f70d0101010500')
 EPOCH = datetime.datetime(1970, 1, 1)
+NULL = b'\x05\x00'
+SHA256, SHA384, SHA3_256, SHA3_384, SHA3_512, SHAKE128, SHAKE256 = (
+    oid('06096086480165030402') + bytes([last]) for last in (1, 2, 8, 9, 10, 11, 12))
+# RFC 9882, table 1
+SUITABLE = {
+    oid('0609608648016503040311'): {SHA256, SHA384, SHA512, SHA3_256, SHA3_384, SHA3_512, SHAKE128, SHAKE256},
+    oid('0609608648016503040312'): {SHA384, SHA512, SHA3_384, SHA3_512, SHAKE256},
+    ML_DSA_87: {SHA512, SHA3_512, SHAKE256}}
+
+
+class NotRead(Refused):
+    """The rule that fails is a limit of this reader: a standard allows the form."""
+
+    def __init__(self, reason, limit):
+        super().__init__(reason)
+        self.limit = limit
+
+
+def need_read(condition, reason, limits):
+    """Like need. limits gives the name of a limit for each form that is allowed but not read."""
+    if condition:
+        return
+    try:
+        name = next((name for name, holds in limits.items() if holds()), None)
+    except (Refused, IndexError):
+        name = None
+    raise Refused(reason) if name is None else NotRead(reason, name)
+
+
+def again(error, reason):
+    """The same refusal under the name of the rule around it."""
+    limit = getattr(error, 'limit', None)
+    return Refused(reason) if limit is None else NotRead(reason, limit)
 
 
 def elements(raw):
@@ -184,7 +217,9 @@ def certificate_name(raw, reason):
             need(kind == SEQUENCE and len(parts) == 2, reason)
             object_identifier(parts[0], reason)
             string, value, _ = parts[1]
-            need(value and string in (0x0c, 0x13), reason)
+            need(value, reason)
+            need_read(string in (0x0c, 0x13), reason,
+                      {'certificate-name-string': lambda string=string: string in (0x14, 0x1c, 0x1e)})
             if string == 0x0c:
                 value.decode('utf-8')
             else:
@@ -208,7 +243,8 @@ def read_extensions(content, reason, rsa):
             need(rest.pop(0)[2] == TRUE and identifier in PROCESSED, reason)
             critical.add(identifier)
         need(tags(rest) == [OCTETS], reason)
-        need(identifier in known or not identifier.startswith(CERTIFICATE_EXTENSIONS), reason)
+        need_read(identifier in known or not identifier.startswith(CERTIFICATE_EXTENSIONS), reason,
+                  {'certificate-extension': lambda: True})
         values[identifier] = rest[0][1]
     is_ca, usage = False, None
     if BASIC_CONSTRAINTS in values:
@@ -280,8 +316,8 @@ def token_certificate(raw, reason, rsa=False):
                 bits(others[tag], reason)
         extensions = (read_extensions(others[0xa3], reason, rsa) if 0xa3 in others else
                       {'signsCertificates': False, 'subjectKey': None, 'authorityKey': None})
-    except (Refused, ValueError):
-        raise Refused(reason) from None
+    except (Refused, ValueError) as error:
+        raise again(error, reason) from None
     return {'signed': parts[0][2], 'signature': parts[2][1][1:], 'issuer': issuer,
             'subject': subject, 'serialNumber': number, 'validity': validity,
             'key': key, 'afterKey': b''.join(field[2] for field in fields[7:]), **extensions}
@@ -348,16 +384,24 @@ def identifier(content, raw, signer):
     """The one ESSCertIDv2 in the value set of the attribute names this certificate."""
     form = 'certificate identifier form'
     try:
-        listed = only(only(content, SEQUENCE, form), SEQUENCE, form)
-        parts = elements(only(listed, SEQUENCE, form))
+        held = elements(only(content, SEQUENCE, form))
+        need(held and held[0][0] == SEQUENCE, form)
+        listed = elements(held[0][1])
+        need_read(len(held) == 1 and tags(listed) == [SEQUENCE], form, {
+            'more-certificate-identifiers': lambda: listed and set(tags(listed)) == {SEQUENCE} and
+            tags(held[1:]) in ([], [SEQUENCE])})
+        parts = elements(listed[0][1])
+        need_read(tags(parts[:1]) != [SEQUENCE], form, {
+            'certificate-identifier-hash': lambda: parts[1][0] == OCTETS and
+            object_identifier(elements(parts[0][1])[0], form) != SHA256[2:]})
         need(tags(parts) in ([OCTETS], [OCTETS, SEQUENCE]), form)
         name = None
         if len(parts) == 2:
             names, number = pair = elements(parts[1][1])
             need(tags(pair) == [SEQUENCE, INTEGER], form)
             name = only(names[1], 0xa4, form), number[2]
-    except (Refused, ValueError):
-        raise Refused(form) from None
+    except (Refused, ValueError) as error:
+        raise again(error, form) from None
     need(parts[0][1] == hashlib.sha256(raw).digest(), 'identifier of another certificate')
     need(name in (None, (signer['issuer'], signer['serialNumber'])),
          'name in the certificate identifier')
@@ -394,16 +438,32 @@ def stated_accuracy(content):
 def tst_info(raw, covered):
     fields = elements(only(raw, SEQUENCE, 'signed content'))
     need(tags(fields[:5]) == [INTEGER, OID, SEQUENCE, INTEGER, 0x18], 'TSTInfo fields')
-    need(fields[0][1] == b'\x01', 'TSTInfo version')
     rest = fields[5:]
     accuracy = rest.pop(0) if tags(rest[:1]) == [SEQUENCE] else None
-    need(tags(rest[:1]) != [0x01], 'ordering')
-    need(tags(rest[:1]) == [INTEGER], 'nonce')
-    need(0xa0 not in tags(rest), 'tsa')
-    need(0xa1 not in tags(rest), 'extensions')
-    need(len(rest) == 1, 'TSTInfo fields')
+
+    def allowed():
+        """The optional fields are in their order, a stated ordering is TRUE, and no extension is critical."""
+        held = {tag: content for tag, content, _ in rest}
+        need(tags(rest) == [tag for tag in (0x01, INTEGER, 0xa0, 0xa1) if tag in held], 'TSTInfo fields')
+        need(held.get(0x01, b'\xff') == b'\xff', 'ordering')
+        if 0xa1 in held:
+            each = elements(held[0xa1])
+            need(each and all(tag == SEQUENCE and tags(elements(content)) == [OID, OCTETS]
+                              for tag, content, _ in each), 'extensions')
+        return True
+
+    for tag, reason, limit in ((0x01, 'ordering', 'ordering'), (0xa0, 'tsa', 'tsa'), (0xa1, 'extensions', 'extensions')):
+        need_read(tag not in tags(rest), reason, {limit: allowed})
+    need_read(INTEGER in tags(rest), 'nonce', {'no-nonce': allowed})
+    need(tags(rest) == [INTEGER], 'TSTInfo fields')
+    need(fields[0][1] == b'\x01', 'TSTInfo version')
+    object_identifier(fields[1], 'TSTInfo fields')
+    for number in (fields[3], rest[0]):
+        whole_number(number[1], 'TSTInfo fields')
     imprint = elements(fields[2][1])
-    need(tags(imprint) == [SEQUENCE, OCTETS] and imprint[0][1] == SHA512, 'imprint algorithm')
+    need(tags(imprint) == [SEQUENCE, OCTETS], 'imprint algorithm')
+    need_read(imprint[0][1] == SHA512, 'imprint algorithm', {
+        'imprint-algorithm': lambda: imprint[0][1] in (SHA512 + NULL, SHA3_512) and len(imprint[1][1]) == 64})
     need(imprint[1][1] == hashlib.sha512(covered).digest(), 'imprint')
     return {'genTime': fields[4][1].decode('latin1'),
             'genTimeMicros': generalized_time(fields[4][1]),
@@ -416,36 +476,51 @@ def token(raw, covered, anchor):
     need(tags(outer) == [OID, 0xa0] and outer[0][1] == SIGNED_DATA, 'token form')
     parts = elements(only(outer[1][1], SEQUENCE, 'token form'))
     need(tags(parts[:3]) == [INTEGER, SET, SEQUENCE], 'token form')
-    need(parts[0][1] == b'\x03', 'signed data version')
-    need(0xa1 not in tags(parts), 'CRL field')
+    need_read(0xa0 in tags(parts), 'certificates',
+              {'no-certificates': lambda: tags(parts[3:]) in ([SET], [0xa1, SET])})
+    need_read(0xa1 not in tags(parts), 'CRL field', {'crls': lambda: tags(parts[3:]) == [0xa0, 0xa1, SET]})
     need(tags(parts[3:]) == [0xa0, SET], 'certificates')
+    need(parts[0][1] == b'\x03', 'signed data version')
     content = elements(parts[2][1])
     need(tags(content) == [OID, 0xa0] and content[0][1] == TST_INFO, 'token form')
     info = only(content[1][1], OCTETS, 'token form')
 
     certificates, signers = elements(parts[3][1]), elements(parts[4][1])
-    need(tags(certificates) == [SEQUENCE], 'certificates')
-    need(tags(signers) == [SEQUENCE], 'one signer')
+    need_read(tags(certificates) == [SEQUENCE], 'certificates', {
+        'no-certificates': lambda: not certificates,
+        'more-certificates': lambda: len(certificates) > 1 and set(tags(certificates)) == {SEQUENCE}})
+    need_read(tags(signers) == [SEQUENCE], 'one signer', {
+        'more-signer-infos': lambda: len(signers) > 1 and set(tags(signers)) == {SEQUENCE} and
+        len({elements(one)[1][2] for _, one, _ in signers}) == 1})
+
+    fields = elements(signers[0][1])
+    usual = [SEQUENCE, 0xa0, SEQUENCE, OCTETS]
+    need_read(tags(fields[:2]) == [INTEGER, SEQUENCE], 'signer identifier', {
+        'signer-key-identifier': lambda: tags(fields[:2]) == [INTEGER, 0x80] and fields[0][1] == b'\x03' and
+        tags(fields[2:]) in (usual, usual + [0xa1])})
+    need_read(0xa1 not in tags(fields), 'unsigned attributes',
+              {'unsigned-attributes': lambda: tags(fields[2:]) == usual + [0xa1]})
+    need(tags(fields[2:]) == usual, 'signer form')
+    need(fields[0][1] == b'\x01', 'signer version')
+    stated, signing = fields[2][1], fields[4][1]
+    suitable = {'digest-algorithm': lambda: signing == ML_DSA_87 and stated in SUITABLE[ML_DSA_87],
+                'signature-algorithm': lambda: signing != ML_DSA_87 and stated in SUITABLE.get(signing, ())}
+    need_read(stated == SHA512, 'signer algorithm', suitable)
+    need_read(signing == ML_DSA_87, 'signature algorithm', suitable)
+
     signer = token_certificate(certificates[0][2], 'signer certificate form')
     root = token_certificate(anchor, 'root certificate form')
     need(root['signsCertificates'] and signer['issuer'] == root['subject'] and
          valid(root['key'], signer['signed'], signer['signature']), 'certificate chain')
-
-    fields = elements(signers[0][1])
-    need(tags(fields[:2]) == [INTEGER, SEQUENCE], 'signer identifier')
-    need(fields[0][1] == b'\x01', 'signer version')
-    need(0xa1 not in tags(fields), 'unsigned attributes')
-    need(tags(fields[2:]) == [SEQUENCE, 0xa0, SEQUENCE, OCTETS], 'signer form')
-    need(fields[2][1] == SHA512, 'signer algorithm')
-    need(fields[4][1] == ML_DSA_87, 'signature algorithm')
     need(fields[1][1] == signer['issuer'] + signer['serialNumber'], 'signer name')
     attributes = signed_attributes(fields[3][1])
     in_order(fields[3][1], 'attribute order')
     need(attributes.get(CONTENT_TYPE) == b'\x06\x0b' + TST_INFO, 'content type attribute')
     need(attributes.get(MESSAGE_DIGEST) == b'\x04\x40' + hashlib.sha512(info).digest(),
          'message digest')
-    need(SIGNING_CERTIFICATE_V2 in attributes, 'no certificate identifier')
-    need(SIGNING_CERTIFICATE not in attributes, 'certificate identifier form')
+    first = {'signing-certificate-v1': lambda: SIGNING_CERTIFICATE in attributes}
+    need_read(SIGNING_CERTIFICATE_V2 in attributes, 'no certificate identifier', first)
+    need_read(SIGNING_CERTIFICATE not in attributes, 'certificate identifier form', first)
     identifier(attributes[SIGNING_CERTIFICATE_V2], certificates[0][2], signer)
     value_counts(attributes, 'attribute values')
     algorithm_protection(attributes, fields[2][1], fields[4][1], 'algorithm protection')

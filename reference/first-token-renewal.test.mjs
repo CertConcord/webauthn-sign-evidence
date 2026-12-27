@@ -2,8 +2,9 @@ import assert from 'node:assert/strict';
 import {X509Certificate, createHash} from 'node:crypto';
 import {readFileSync} from 'node:fs';
 import test from 'node:test';
-import {readRenewalRecord} from './covered-record.mjs';
-import {checkFixedToken, isBefore, latestTime, withinValidity} from './fixed-timestamp-token.mjs';
+import {checkFixedToken, elements, isBefore, latestTime, withinValidity}
+  from './fixed-timestamp-token.mjs';
+import {jwsSignatureAt, renewalContents} from './jws-signature.mjs';
 import {freezeSyntheticOuterEvidence, restoreSyntheticOuterEvidence} from './outer-evidence.mjs';
 import {readRsaResponse} from './rsa-timestamp-response.mjs';
 import {chainInput, isAfterRevocation, renewalLimits, revocationInput, revocationsAt, tokenChain}
@@ -15,6 +16,10 @@ const form = load('timestamp-token-form.json');
 const timed = load('classical-evidence-at-a-validation-time.json');
 const revoked = load('timestamp-certificate-revoked.json');
 const validity = load('timestamp-certificate-validity.json');
+const rsaValidity = load('rsa-timestamp-certificate-validity.json');
+const ruleOrder = load('caller-rule-order.json');
+const jwsTimed = load('jws-signature-at-a-validation-time.json');
+const besideRsa = load('jws-signature-beside-the-rsa-token.json');
 const recordForm = load('covered-record-form.json');
 const responses = load('optional-jws-response.json');
 const later = load('later-timestamp.json');
@@ -30,19 +35,12 @@ const utc = text => Date.parse(text.replace(
   /^(\d{4})(\d\d)(\d\d)(\d\d)(\d\d)(\d\d)Z$/, '$1-$2-$3T$4:$5:$6Z'));
 
 // The first token of an outer snapshot, read with the request beside it.
-const readFirst = outer => readRsaResponse({response: Buffer.from(outer.timestampResponseDerBytes()),
+const readFirst = (outer, root = rsaRoot) => readRsaResponse({
+  response: Buffer.from(outer.timestampResponseDerBytes()),
   request: Buffer.from(outer.timestampRequestDerBytes()),
-  covered: Buffer.from(outer.compactJwsBytes()), root: rsaRoot.raw});
+  covered: Buffer.from(outer.compactJwsBytes()), root: root.raw});
 
-// Reads the snapshot, root and JWS key from covered bytes; other bytes hold none of them.
-function contents(bytes) {
-  if (bytes.equals(snapshot)) return {snapshot: bytes};
-  try {
-    return readRenewalRecord(bytes);
-  } catch {
-    return {};
-  }
-}
+const contents = bytes => renewalContents(bytes, snapshot);
 
 function readRenewal(name) {
   if (name === 'later-timestamp.json') {
@@ -71,19 +69,23 @@ const beforeEnds = (latest, certificates) =>
 // Example caller. The first token holds two RSA signatures, on the token and on
 // the TSA certificate. Both keep counting only through one renewal that covers
 // the exact snapshot and the root, before the deadline and before the end of the TSA
-// certificate and of the root. The renewal itself must be from the validity period of
-// its own certificates.
-function firstToken(name, deadline = vector.timestampDeadline) {
+// certificate and of the root. The first token and the renewal must each be from the
+// validity period of their own certificates.
+const firstToken = (name, deadline = vector.timestampDeadline) =>
+  renewedFirstToken(rsaRoot, name === null ? null : readRenewal(name), deadline);
+
+function renewedFirstToken(root, renewed, deadline = vector.timestampDeadline, read = readFirst) {
   const outer = restoreSyntheticOuterEvidence(snapshot);
-  const first = readFirst(outer);
-  if (name === null) return 'no-renewal';
-  const {postQuantum, latest, within, held} = readRenewal(name);
+  const first = read(outer, root);
+  if (!withinValidity(first)) return 'first-token-outside-its-certificates';
+  if (renewed === null) return 'no-renewal';
+  const {postQuantum, latest, within, held} = renewed;
   if (!postQuantum) return 'renewal-not-post-quantum';
-  if (!isBefore(latest, deadline) || !beforeEnds(latest, [first.signer, rsaRoot]))
+  if (!isBefore(latest, deadline) || !beforeEnds(latest, [first.signer, root]))
     return 'renewal-too-late';
   if (!within) return 'renewal-outside-its-certificates';
   if (!held.snapshot?.equals(snapshot)) return 'snapshot-not-covered';
-  if (!held.root?.equals(rsaRoot.raw)) return 'root-not-covered';
+  if (!held.root?.equals(root.raw)) return 'root-not-covered';
   return 'counts';
 }
 
@@ -94,26 +96,30 @@ const earliest = dates => dates.reduce((a, b) => Date.parse(b) < Date.parse(a) ?
 
 // Example caller with a validation time. The RSA token alone counts while it needs no
 // renewal. A caller that gives a chain gets the decision on the whole chain at any time.
-// revocations are facts about the RSA certificate and about those of the chain.
-function firstTokenAt(validationTime, evidence, deadline = timed.timestampDeadline, revocations) {
+// revocations are facts about the RSA certificate and about those of the chain. root is the
+// RSA root that the caller has configured. A test can give another reader of the RSA token or
+// another outer snapshot that the caller holds.
+function firstTokenAt(validationTime, evidence, deadline = timed.timestampDeadline, revocations,
+  root = rsaRoot, read = readFirst, stored = snapshot) {
   let facts;
   try {
     facts = revocationsAt(validationTime, revocations);
   } catch {
     return 'revocation-form';
   }
-  const outer = restoreSyntheticOuterEvidence(snapshot);
-  const first = readFirst(outer);
+  const outer = restoreSyntheticOuterEvidence(stored);
+  const first = read(outer, root);
   const time = Date.parse(validationTime);
-  const certificates = [first.signer, rsaRoot];
+  const certificates = [first.signer, root];
   if (time < first.genTime) return 'before-the-first-token';
+  if (!withinValidity(first)) return 'first-token-outside-its-certificates';
   if (isAfterRevocation(facts, first.signer, first.latest)) return 'token-after-revocation';
   const limits = renewalLimits(facts, first.signer);
   if (evidence === undefined)
     return limits.length === 0 && needsNoRenewal(time, deadline, certificates) ? 'counts' : 'no-renewal';
-  const held = contents(evidence.record);
-  if (!held.snapshot?.equals(snapshot)) return 'snapshot-not-covered';
-  if (!held.root?.equals(rsaRoot.raw)) return 'root-not-covered';
+  const held = renewalContents(evidence.record, stored);
+  if (!held.snapshot?.equals(stored)) return 'snapshot-not-covered';
+  if (!held.root?.equals(root.raw)) return 'root-not-covered';
   const chain = tokenChain({...evidence, validationTime, revocations,
     deadline: earliest([deadline, ...limits, ...certificates.map(({validTo}) => validTo)])});
   if (chain.result !== 'counts') return chain.result;
@@ -122,9 +128,10 @@ function firstTokenAt(validationTime, evidence, deadline = timed.timestampDeadli
 
 // The JWS signature needs its own coverage before the earlier tier A deadline,
 // over bytes that also hold its public key. The RSA token gives no time for it.
-function jwsSignature(name, deadline = vector.jwsDeadline) {
-  if (name === null) return 'does-not-count';
-  const {latest, within, held} = readRenewal(name);
+const jwsSignature = (name, deadline) =>
+  name === null ? 'does-not-count' : jwsCounts(readRenewal(name), deadline);
+
+function jwsCounts({latest, within, held}, deadline = vector.jwsDeadline) {
   return isBefore(latest, deadline) && within &&
     held.snapshot?.equals(snapshot) && held.jwsKey?.equals(jwsKey) ? 'counts' : 'does-not-count';
 }
@@ -193,6 +200,56 @@ test('a revoked certificate decides on the first token or on its renewal', async
   for (const {id, validationTime, evidence, revocations, expected} of revoked.firstToken)
     await context.test(id, () => assert.equal(firstTokenAt(validationTime,
       chainInput(revoked, evidence, named), undefined, revocationInput(revoked, revocations)), expected));
+});
+
+test('the JWS signature and the first token each have a result at a validation time', async context => {
+  assert.deepEqual([jwsTimed.jwsDeadline, jwsTimed.timestampDeadline], [vector.jwsDeadline, vector.timestampDeadline]);
+  const named = Object.fromEntries(Object.keys(vector.covered).map(name => [name, coveredBytes(name)]));
+  for (const {id, validationTime, evidence, revocations, rsaRoot: name = 'stored', expected} of jwsTimed.cases)
+    await context.test(id, () => {
+      const input = chainInput(jwsTimed, evidence, named), facts = revocationInput(jwsTimed, revocations);
+      assert.deepEqual({jwsSignature: jwsSignatureAt({snapshot, jwsKey, evidence: input,
+          validationTime, revocations: facts, deadline: jwsTimed.jwsDeadline}),
+        firstToken: firstTokenAt(validationTime, input, undefined, facts, rsaRootOf(name))}, expected);
+    });
+});
+
+test('the JWS signature counts whatever the RSA token beside it is', async context => {
+  assert.deepEqual([besideRsa.jwsDeadline, besideRsa.timestampDeadline], [vector.jwsDeadline, vector.timestampDeadline]);
+  for (const {id, validationTime, snapshot: name, testDeadline, evidence, rsaTokenIsValid, expected} of besideRsa.cases)
+    await context.test(id, () => {
+      const stored = base64(besideRsa.snapshotsBase64[name]), input = chainInput(besideRsa, evidence, {});
+      const response = () => readFirst(restoreSyntheticOuterEvidence(stored));
+      const jwsResult = jwsSignatureAt({snapshot: stored, jwsKey, evidence: input, validationTime,
+        deadline: testDeadline ?? besideRsa.jwsDeadline});
+      assert.equal(jwsResult, expected.jwsSignature);
+      if (rsaTokenIsValid) response();
+      else assert.throws(response, {message: expected.firstToken});
+      const rsaResult = () => firstTokenAt(validationTime, input, undefined, undefined, rsaRoot, readFirst, stored);
+      if (rsaTokenIsValid) assert.equal(rsaResult(), expected.firstToken);
+      else assert.throws(rsaResult, {message: expected.firstToken});
+    });
+});
+
+test('the changed RSA responses differ from the stored one as the cases say', () => {
+  const responseOf = name => JSON.parse(base64(besideRsa.snapshotsBase64[name])).timestampResponseDerBase64;
+  const stored = base64(responseOf('original'));
+  assert.deepEqual(stored, base64(JSON.parse(snapshot).timestampResponseDerBase64));
+  const signer = new X509Certificate(responses.testLeafPem);
+  for (const {id, snapshot: name, testDeadline, evidence, rsaTokenIsValid} of besideRsa.cases) {
+    assert.equal(rsaTokenIsValid, name === 'original', id);
+    const changed = base64(responseOf(name)), {genTime} = besideRsa.tokens[evidence.chain[0].token];
+    if (name.startsWith('time-')) assert.equal(changed.includes('20261127013340Z'), false, id);
+    if (name === 'tsa-certificate-ended') {
+      assert(stored.includes('361124013333Z') && !changed.includes('361124013333Z'));
+      assert(changed.includes('261130000000Z') && Date.parse('2026-11-30T00:00:00Z') < utc(genTime));
+    }
+    // The test deadline is after the end of the TSA certificate, so a caller that used that end is seen.
+    if (testDeadline) {
+      assert(Date.parse(signer.validTo) < Date.parse(testDeadline));
+      assert(Math.abs(utc(genTime) - Date.parse(signer.validTo)) <= 1000, id);
+    }
+  }
 });
 
 test('the vector states the time and the ends of the RSA token', () => {
@@ -279,10 +336,97 @@ test('a renewal must be from the validity period of its own certificates', () =>
 });
 
 test('the first token itself is from the validity period of its RSA certificates', () => {
-  const outer = restoreSyntheticOuterEvidence(snapshot);
-  const {signer, genTime} = readFirst(outer);
-  for (const {validFrom, validTo} of [signer, rsaRoot])
-    assert(Date.parse(validFrom) <= genTime && genTime <= Date.parse(validTo));
+  const first = readFirst(restoreSyntheticOuterEvidence(snapshot));
+  assert.equal(withinValidity(first), true);
+  assert.deepEqual([first.genTimeMicros, first.genTimeMicros + first.accuracyMicros],
+    [BigInt(first.genTime) * 1000n, first.latest]);
+});
+
+const micros = text => BigInt(Date.parse(text)) * 1000n;
+const period = ([notBefore, notAfter]) => ({notBefore: micros(notBefore), notAfter: micros(notAfter)});
+const rsaRootOf = name => name === 'stored' ? rsaRoot :
+  new X509Certificate(base64(rsaValidity.rsaRootsDerBase64[name]));
+
+test('the reader returns the validity periods of the TSA certificate and of each root', async context => {
+  for (const [name, stated] of Object.entries(rsaValidity.rootPeriods))
+    await context.test(name, () => {
+      const {signer, validity: found} = readFirst(restoreSyntheticOuterEvidence(snapshot), rsaRootOf(name));
+      assert.deepEqual(found, [rsaValidity.certificatePeriods.rsa, stated].map(period));
+      assert.deepEqual(signer.raw, base64(rsaValidity.certificatesDerBase64.rsa));
+    });
+});
+
+test('the first token counts only if it is from the validity period of both RSA certificates', async context => {
+  const named = {snapshotAndRoot: coveredBytes('snapshotAndRoot')};
+  for (const {id, rsaRoot: name, validationTime, evidence, revocations, expected} of rsaValidity.cases)
+    await context.test(id, () => assert.equal(firstTokenAt(validationTime,
+      chainInput(rsaValidity, evidence, named), undefined, revocationInput(rsaValidity, revocations),
+      rsaRootOf(name)), expected));
+});
+
+// The renewal of a case whose vector has its record, its token and the root of the token.
+function readRenewalOf(source, {record, token}) {
+  const bytes = source.recordsBase64[record] ? base64(source.recordsBase64[record]) : coveredBytes(record);
+  const time = checkFixedToken(base64(source.tokens[token].tokenDerBase64), bytes, base64(source.rootsDerBase64.root));
+  return {postQuantum: true, latest: latestTime(time), within: withinValidity(time), held: contents(bytes)};
+}
+
+test('the caller without a validation time applies the same rule to the first token', async context => {
+  for (const {id, rsaRoot: name, renewal, expected} of rsaValidity.withoutValidationTime)
+    await context.test(id, () => {
+      let renewed = null;
+      if (typeof renewal === 'string') renewed = readRenewal(renewal);
+      else if (renewal) renewed = readRenewalOf(rsaValidity, renewal);
+      assert.equal(renewedFirstToken(rsaRootOf(name), renewed), expected);
+    });
+});
+
+test('the first rule that fails gives the result of the RSA token', async context => {
+  const named = Object.fromEntries(Object.keys(vector.covered).map(name => [name, coveredBytes(name)]));
+  for (const {id, rsaRoot: name, validationTime, evidence, revocations, expected} of ruleOrder.firstToken)
+    await context.test(id, () => assert.equal(firstTokenAt(validationTime,
+      chainInput(ruleOrder, evidence, named), undefined, revocationInput(ruleOrder, revocations),
+      rsaRootOf(name)), expected));
+  for (const {id, rsaRoot: name, renewal, expected} of ruleOrder.olderCaller)
+    await context.test(id, () => assert.equal(
+      renewedFirstToken(rsaRootOf(name), readRenewalOf(ruleOrder, renewal)), expected));
+});
+
+test('the JWS signature counts only through a renewal of this snapshot from within its certificates', async context => {
+  for (const {id, renewal, expected} of ruleOrder.jwsSignature)
+    await context.test(id, () => assert.equal(jwsCounts(readRenewalOf(ruleOrder, renewal)), expected));
+});
+
+// A response under a TSA certificate with another period needs a new RSA signature, so here only
+// the periods that the reader returns are others.
+test('the rule holds for the period of the TSA certificate too', async context => {
+  for (const {id, signerPeriod, rootPeriod, expected} of rsaValidity.periods)
+    await context.test(id, () => {
+      const read = (...given) => ({...readFirst(...given), validity: [signerPeriod, rootPeriod].map(period)});
+      const results = [firstTokenAt('2026-12-01T00:00:00Z', undefined, undefined, undefined, rsaRoot, read),
+        renewedFirstToken(rsaRoot, null, undefined, read)];
+      const outside = 'first-token-outside-its-certificates';
+      assert.deepEqual(results, expected ? ['counts', 'no-renewal'] : [outside, outside]);
+    });
+});
+
+test('the validity vector changes only the two times of the RSA root and has valid renewals', () => {
+  assert.deepEqual([rsaValidity.issuedByTsa, rsaValidity.timesAreSynthetic], [false, true]);
+  // Everything in the certificate but the validity period, the fifth of the signed fields
+  const kept = bytes => {
+    const [signed, ...rest] = elements(elements(bytes)[0].content);
+    return [...elements(signed.content).toSpliced(4, 1), ...rest].map(({raw}) => raw);
+  };
+  for (const name of Object.keys(rsaValidity.rsaRootsDerBase64))
+    assert.deepEqual(kept(rsaRootOf(name).raw), kept(rsaRoot.raw), name);
+  for (const [name, {genTime, tokenDerSha256, tokenDerBase64, record}] of Object.entries(rsaValidity.tokens)) {
+    const bytes = base64(tokenDerBase64);
+    assert.equal(digest('sha256', bytes), tokenDerSha256, name);
+    const covered = record === 'snapshotAndRoot' ? coveredBytes(record) : base64(rsaValidity.recordsBase64[record]);
+    const time = checkFixedToken(bytes, covered, base64(rsaValidity.rootsDerBase64.root));
+    assert.equal(time.genTime, genTime, name);
+    assert.equal(withinValidity(time), true, name);
+  }
 });
 
 test('a TSA certificate exchanged in the snapshot breaks the renewal, and only the identifier in the RSA token', () => {

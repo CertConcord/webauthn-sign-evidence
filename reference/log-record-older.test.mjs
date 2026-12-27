@@ -4,11 +4,13 @@ import {readFileSync} from 'node:fs';
 import test from 'node:test';
 import {inspectSyntheticOperation} from './evidence.mjs';
 import {afterKeyEnd, evidenceBytes, keyEnd} from './log-key-end.mjs';
+import {chainInput} from './token-chain.mjs';
 import {verifySyntheticLogKeyChange, verifySyntheticOlderLogProof,
   verifySyntheticOlderRecordLogProof, verifySyntheticRecordLogKeyChange} from './log-proof.mjs';
 
 const read = name => readFileSync(new URL('../vectors/' + name, import.meta.url));
 const vector = JSON.parse(read('log-record-older.json'));
+const ruleOrder = JSON.parse(read('caller-rule-order.json'));
 const operation = read('operation-evidence.json');
 const covered = {operation,
   jws: Buffer.from(JSON.parse(read('optional-jws.json')).compactAscii, 'ascii')};
@@ -90,7 +92,7 @@ for (const group of ['older', 'changes'])
 
 // The same caller with a validation time. The end of trust is that of the key which signed
 // the time, and the checkpoint to be covered is the one that states it.
-function coverageAt(item, name, result, sources, validationTime, evidence) {
+function coverageAt(item, name, result, sources, validationTime, bytes) {
   const key = {oldKey: 'old', newKey: 'new'}[name];
   const covers = coverage(result, sources[key]);
   if (covers !== 'counts') return covers;
@@ -98,7 +100,7 @@ function coverageAt(item, name, result, sources, validationTime, evidence) {
   const inFirst = result.acceptedSize !== undefined || result.index < result.previousSize;
   const [rule] = afterKeyEnd({publicKeyRawHex: vector.keys[key].publicKeyRawHex,
     time: BigInt(timeOf(result)) * 1000000n, note: base64(vector.notes[inFirst ? from : to])},
-  sources[key].trustedUntil, validationTime, evidenceBytes(evidence));
+  sources[key].trustedUntil, validationTime, bytes);
   return rule;
 }
 
@@ -109,8 +111,36 @@ test('the end of trust is that of the key which signed the time', async context 
       const item = items.get(use);
       const result = verifyCase(item, validationTime);
       assert.deepEqual(Object.fromEntries(Object.keys(expected).map(name => [name,
-        coverageAt(item, name, result[name], sources, validationTime, evidence)])), expected);
+        coverageAt(item, name, result[name], sources, validationTime, evidenceBytes(evidence))])), expected);
       assert.equal(result.newKey === undefined, expected.newKey === undefined);
+    });
+});
+
+const caseOf = use => [...vector.older, ...vector.changes].find(({id}) => id === use);
+
+test('the first rule that fails gives the result of a stored proof', async context => {
+  for (const {id, use, sources, expected} of ruleOrder.storedProofs)
+    await context.test(id, () => {
+      let result;
+      try {
+        result = verifyCase(caseOf(use));
+      } catch ({message}) {
+        assert.equal(message, messages[caseOf(use).rule]);
+        assert.equal(expected, 'proof-refused');
+        return;
+      }
+      assert.equal(coverage(result.oldKey, sources.old), expected);
+    });
+});
+
+test('the token covers the first checkpoint only if the tree of that checkpoint has the entry', async context => {
+  for (const {id, use, proof, sources, validationTime, evidence, expected} of ruleOrder.storedEnd)
+    await context.test(id, () => {
+      const {oldKey, newKey, ...item} = caseOf(use);
+      Object.assign(item, {oldKey: {...oldKey, proof}, newKey: {...newKey, proof}});
+      const result = verifyCase(item, validationTime);
+      assert.deepEqual(Object.fromEntries(Object.keys(expected).map(name => [name, coverageAt(item, name,
+        result[name], sources, validationTime, chainInput(ruleOrder, evidence, {}))])), expected);
     });
 });
 

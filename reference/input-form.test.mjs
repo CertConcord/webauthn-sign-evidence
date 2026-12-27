@@ -19,6 +19,7 @@ import {chooseDraftChildAttestationFormat, chooseDraftSigningAlgorithm,
 
 const load = name => JSON.parse(readFileSync(new URL('../vectors/' + name, import.meta.url), 'utf8'));
 const vector = load('input-form-rejections.json');
+const sizes = load('log-checkpoint-size-digits.json');
 const mlDsa = load('log-ml-dsa-87-checkpoint.json');
 const logVector = load('log-proof.json');
 const edPolicy = load('log-test-policy.json');
@@ -178,6 +179,16 @@ const run = {
     return checkFixedToken(bytes, operationBytes, base64(vector.tokenTrustAnchorDerBase64));
   },
 };
+
+test('a checkpoint size with too many digits is refused for its range', async context => {
+  const stored = base64(logVector.proof.checkpointNoteBase64).toString('utf8').split('\n');
+  for (const {id, digit, count, error} of sizes.cases)
+    await context.test(id, () => {
+      const changed = [stored[0], digit.repeat(count), ...stored.slice(2)].join('\n');
+      assert.throws(() => verifyLog(proof('ed25519-external', {checkpointNoteBytes: Buffer.from(changed, 'utf8')}),
+        policy('ed25519-external')), {message: error});
+    });
+});
 
 for (const [group, call] of Object.entries(run))
   test(`input form: ${group}`, async context => {

@@ -50,24 +50,47 @@ test('a root that is no CA or has another name is refused', async context => {
     });
 });
 
-test('an RSA root or an RSA signer certificate is refused', () => {
-  const rsaRoot = new X509Certificate(responses.testRootPem).raw;
-  refuses(() => check(valid(), rsaRoot), 'root key');
-  // The RSA certificate is shorter, so an unread tail inside its SET would change the
-  // structure. The enclosing lengths are written again instead.
-  const wrap = (tag, ...parts) => {
-    const content = Buffer.concat(parts);
-    assert(content.length >= 0x100 && content.length < 0x10000);
-    const header = Buffer.from([tag, 0x82, 0, 0]);
-    header.writeUInt16BE(content.length, 2);
-    return Buffer.concat([header, content]);
-  };
-  const [contentInfo] = elements(valid());
-  const [type, wrapped] = elements(contentInfo.content);
+// Writes the enclosing lengths again after a change of the content.
+function wrap(tag, ...parts) {
+  const content = Buffer.concat(parts);
+  const size = content.length.toString(16);
+  const length = Buffer.from(size.length % 2 ? '0' + size : size, 'hex');
+  assert(content.length >= 0x80);
+  return Buffer.concat([Buffer.from([tag, 0x80 | length.length]), length, content]);
+}
+const signerCertificate = token => {
+  const [, wrapped] = elements(elements(token)[0].content);
+  return elements(elements(elements(wrapped.content)[0].content)[3].content)[0].raw;
+};
+function withSigner(certificate) {
+  const [type, wrapped] = elements(elements(valid())[0].content);
   const parts = elements(elements(wrapped.content)[0].content).map(node => node.raw);
-  parts[3] = wrap(0xa0, new X509Certificate(responses.testLeafPem).raw);
-  const token = wrap(0x30, type.raw, wrap(0xa0, wrap(0x30, ...parts)));
-  refuses(() => check(token), 'signer key');
+  parts[3] = wrap(0xa0, certificate);
+  return wrap(0x30, type.raw, wrap(0xa0, wrap(0x30, ...parts)));
+}
+
+test('an RSA root or an RSA signer certificate is refused', () => {
+  refuses(() => check(valid(), new X509Certificate(responses.testRootPem).raw), 'root key');
+  refuses(() => check(withSigner(new X509Certificate(responses.testLeafPem).raw)), 'signer key');
+});
+
+// The check of a certificate signature in Node.js does not refuse Ed25519 points of small order.
+// It runs only after both keys are known to be ML-DSA-87 keys, so no Ed25519 key reaches it.
+test('an Ed25519 root or an Ed25519 signer certificate is refused for its key', () => {
+  const {identityEncodingsHex: [identity]} = JSON.parse(read('ed25519-public-key-boundary.json')).anyInputSignature;
+  const ordinary = JSON.parse(read('optional-jws.json')).publicKeySpkiDerHex;
+  for (const spki of [ordinary, ordinary.slice(0, 24) + identity]) {
+    const withKey = certificate => {
+      const [signed, ...rest] = elements(elements(certificate)[0].content);
+      const fields = elements(signed.content).map(node => node.raw);
+      fields[6] = Buffer.from(spki, 'hex');
+      const changed = wrap(0x30, wrap(0x30, ...fields), ...rest.map(node => node.raw));
+      assert.equal(new X509Certificate(changed).publicKey.asymmetricKeyType, 'ed25519');
+      return changed;
+    };
+    refuses(() => check(valid(), withKey(anchor)), 'root key');
+    refuses(() => check(withSigner(withKey(signerCertificate(valid())))), 'signer key');
+  }
 });
 
 test('a changed type or algorithm outside the signed parts is refused', async context => {

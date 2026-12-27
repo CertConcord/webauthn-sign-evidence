@@ -8,6 +8,8 @@ The second part leaves out one statement of the draft at a time and reads the ve
 it. The number of cases that then differ is fixed in LITERAL.
 """
 import base64
+import hashlib
+import itertools
 import json
 import re
 import sys
@@ -15,6 +17,7 @@ from collections import Counter
 from pathlib import Path
 
 sys.dont_write_bytecode = True  # A run leaves no files in the checkout.
+import ed25519 as curve
 import reader
 import records
 import responses
@@ -41,8 +44,14 @@ transition = load('log-signature-transition.json')
 equal = load('log-equal-size-checkpoint.json')
 larger = load('log-larger-tree.json')
 older = load('log-older-proof.json')
+small_trees = load('log-older-proof-small-trees.json')
+cbor_heads = load('source-v6-cbor-head-forms.json')
+artifact_forms = load('log-proof-artifact-forms.json')
+record_boundaries = load('record-form-boundaries.json')
 key_change = load('log-key-change.json')
 token_fields = load('timestamp-token-fields.json')
+not_read = load('timestamp-token-not-read.json')
+support_length = load('support-list-length.json')
 token_form = load('timestamp-token-form.json')
 accuracy = load('timestamp-accuracy.json')
 coverage = load('timestamp-coverage.json')
@@ -67,18 +76,31 @@ boundaries = load('record-reader-boundaries.json')
 key_usage = load('timestamp-certificate-key-usage.json')
 token_versions = load('timestamp-token-versions.json')
 usage_encoding = load('timestamp-key-usage-encoding.json')
+token_values = load('timestamp-token-values.json')
+rsa_validity = load('rsa-timestamp-certificate-validity.json')
+no_revocation = load('timestamp-certificate-no-revocation-extension.json')
+rule_order = load('caller-rule-order.json')
+jws_time = load('jws-signature-at-a-validation-time.json')
+jws_verified = load('jws-verification.json')
+beside_rsa = load('jws-signature-beside-the-rsa-token.json')
+size_digits = load('log-checkpoint-size-digits.json')
+record_content = load('operation-record-content.json')
+equation = load('ed25519-signature-equation.json')
+identity_key = load('ed25519-identity-key.json')
+key_boundary = load('ed25519-public-key-boundary.json')
+key_accepted = load('ed25519-public-key-accepted.json')
+admission = load('ed25519-key-admission.json')
+superseded = json.loads((VECTORS.parent / 'superseded.json').read_text('utf-8'))['entries']
 
 
 def present(vector, file, group):
     """The cases with the present result, where the vector states that of an earlier rule."""
-    other = {item['id']: item for item in critical['superseded'] + signed_attributes['superseded']
-             + key_usage['superseded'] + token_versions['superseded']
-             + usage_encoding['superseded']
-             if (item['vector'], item['group']) == (file, group)}
+    other = {item['id']: item for item in superseded
+             if (item['file'], item['array']) == (f'vectors/{file}', f'/{group}')}
     listed = {item['id']: item['expected'] for item in vector[group] if item['id'] in other}
-    if listed != {name: item['stated'] for name, item in other.items()}:
+    if listed != {name: item['earlier']['expected'] for name, item in other.items()}:
         raise SystemExit(f'{file}: a superseded result is not in the vector')
-    return [{**item, 'expected': other.get(item['id'], item)['expected']}
+    return [{**item, 'expected': other[item['id']]['now']['expected'] if item['id'] in other else item['expected']}
             for item in vector[group]]
 
 
@@ -94,7 +116,7 @@ operation = (VECTORS / 'operation-evidence.json').read_bytes()
 jws = load('optional-jws.json')['compactAscii'].encode('ascii')
 
 KEY = ('origin', 'keyName', 'keyIdHex', 'publicKeyRawHex')
-CASES = 2338
+CASES = 3197
 left_out = None  # The statement of the draft that the second part leaves out.
 
 
@@ -419,6 +441,7 @@ def certificate_of(pem):
 
 SNAPSHOT = decode(load('later-timestamp.json')['frozenOuterSnapshotBase64'])
 RSA_ROOT = certificate_of(load('optional-jws-response.json')['testRootPem'])
+JWS_KEY = bytes.fromhex(load('optional-jws.json')['publicKeySpkiDerHex'])
 CHECKPOINTS = {'previous': decode(ed25519['previousCheckpointBase64']),
                'current': decode(stored['proof']['checkpointNoteBase64'])}
 
@@ -473,13 +496,13 @@ def validity_case(item):
     need(tokens.within_validity(result, accuracy_of_policy), 'certificate validity')
 
 
-def token_chain_case(item, vector=token_chain, deadline='classicalDeadline'):
+def token_chain_case(item, vector=token_chain, deadline='classicalDeadline', facts=()):
     # The first token covers the operation, whatever record its link names.
     links = [(decode(vector['tokens'][link['token']]['tokenDerBase64']),
               decode(vector['recordsBase64'][link['record']])
               if place > 0 and link['record'] != 'operation' else operation)
              for place, link in enumerate(item['chain'])]
-    chain_of_tokens(links, vector, item, vector[deadline], item['validationTime'])
+    chain_of_tokens(links, vector, item, vector[deadline], item['validationTime'], facts)
     return 'counts'
 
 
@@ -521,7 +544,7 @@ def revoked_limits(facts, certificate, key, latest):
 def revoked_chain_case(item, vector=revoked):
     evidence = item['evidence']
     facts = revocation_facts(item, item['validationTime'], vector)
-    timed_chain(evidence, None, vector['operationDeadline'], item['validationTime'], vector, facts)
+    timed_chain(evidence, operation, vector['operationDeadline'], item['validationTime'], vector, facts)
     return 'counts'
 
 
@@ -545,6 +568,55 @@ def with_whole_tokens(vector):
 
 
 signer_certificate = with_whole_tokens(signer_certificate)
+
+
+def not_read_case(item):
+    """A chain, and the limit of this reader at which it stops, if it stops at one."""
+    limit = None
+    try:
+        facts = revocation_facts(item, item['validationTime'], not_read)
+        return token_chain_case(item, not_read, 'operationDeadline', facts)
+    except Refused as error:
+        limit = getattr(error, 'limit', None)
+        raise
+    finally:
+        need(limit == item.get('limit'), f'limit {limit}')
+        need(item['unread'] is (limit is not None), 'unread')
+
+
+def algorithm_case(item):
+    """The readable token with two other algorithms of the signer."""
+    change = not_read['algorithmChanges']
+    raw = bytearray(decode(not_read['tokens'][change['token']]['tokenDerBase64']))
+    for member in ('digestAlgorithm', 'signatureAlgorithm'):
+        new, at = bytes.fromhex(item[member + 'Hex']), change[member + 'At']
+        raw[at:at + len(new)] = new
+    source = {**not_read, 'tokens': {'changed': {'tokenDerBase64': base64.b64encode(raw).decode()}}}
+    limit = None
+    try:
+        return token_chain_case({'chain': [{'token': 'changed'}], 'root': 'first', 'trusted': ['first'],
+                                 'validationTime': '2026-12-15T00:00:00Z'}, source, 'operationDeadline')
+    except Refused as error:
+        limit = getattr(error, 'limit', None)
+        raise
+    finally:
+        need(limit == item.get('limit'), f'limit {limit}')
+        need(item['unread'] is (limit is not None), 'unread')
+
+
+def field_token_case(item):
+    """A token of the other vector as a chain of one, with its limit."""
+    source = {**token_fields, 'tokens': {item['id']: item['token']}, 'recordsBase64': {}, 'operationDeadline':
+              not_read['operationDeadline'], 'rootsDerBase64': {'root': token_fields['trustAnchorDerBase64']}}
+    limit = None
+    try:
+        return token_chain_case({'chain': [{'token': item['id']}], 'root': 'root', 'trusted': ['root'],
+                                 'validationTime': '2026-12-15T00:00:00Z'}, source, 'operationDeadline')
+    except Refused as error:
+        limit = getattr(error, 'limit', None)
+        raise
+    finally:
+        need(limit == not_read['fieldTokens']['limits'].get(item['id']), f'limit {limit}')
 
 
 def signer_certificate_case(item, vector=signer_certificate):
@@ -571,8 +643,8 @@ def chain_of_tokens(links, vector, item, deadline, validation_time, facts=()):
     for (raw, covered), root in zip(links, named):
         try:
             result = tokens.token(raw, covered, root)
-        except Refused:
-            raise Refused('token of the chain') from None
+        except Refused as error:
+            raise tokens.again(error, 'token of the chain') from None
         need(tokens.within_validity(result), 'certificate validity')
         latest = tokens.latest_time(result)
         if before is None:
@@ -592,20 +664,39 @@ def chain_of_tokens(links, vector, item, deadline, validation_time, facts=()):
     return first
 
 
-def timed_chain(evidence, source, deadline, validation_time, vector=timed, facts=()):
-    """The chain of a case whose first token covers a record of another vector, or the operation."""
+def timed_chain(evidence, covered, deadline, validation_time, vector=timed, facts=()):
+    """The chain of a case whose first token covers these bytes."""
+    need(evidence['chain'], 'empty chain')
     first, *later = evidence['chain']
-    covered = operation if source is None else covered_bytes(source, evidence['record'])
     links = [(decode(vector['tokens'][first['token']]['tokenDerBase64']), covered),
              *((decode(vector['tokens'][link['token']]['tokenDerBase64']),
                 decode(vector['recordsBase64'][link['record']])) for link in later)]
     return chain_of_tokens(links, vector, evidence, deadline, validation_time, facts)
 
 
-def first_token():
+def first_token(root=RSA_ROOT, snapshot=SNAPSHOT):
     """The RSA token in the outer snapshot, read with the request beside it."""
-    covered, request, response, _ = reader.outer_record(SNAPSHOT)
-    return responses.response(response, request, covered, RSA_ROOT)
+    covered, request, response, _ = reader.outer_record(snapshot)
+    first = responses.response(response, request, covered, root)
+    return {**first, 'ends': [end for _, end in first['validity']]}
+
+
+def rsa_root(item):
+    """The RSA root that the caller of the case has configured."""
+    name = item.get('rsaRoot', 'stored')
+    return RSA_ROOT if name == 'stored' else decode(rsa_validity['rsaRootsDerBase64'][name])
+
+
+def has_certificates(vector):
+    """Whether a vector holds the certificates of its facts and records of its own for the RSA token."""
+    return any(vector is own for own in (rsa_validity, rule_order, jws_time, jws_verified, beside_rsa))
+
+
+def renewal_bytes(name, vector):
+    """The bytes that the first renewal covers. Four vectors hold records of their own."""
+    if has_certificates(vector) and name in vector['recordsBase64']:
+        return decode(vector['recordsBase64'][name])
+    return covered_bytes(renewal, name)
 
 
 def stated_times():
@@ -616,9 +707,9 @@ def stated_times():
                                           period['rootNotAfter'], revoked['firstTokenLatest']))]
 
 
-def renewal_contents(raw):
+def renewal_contents(raw, snapshot=SNAPSHOT):
     """The snapshot, the RSA root and perhaps the JWS key in covered bytes, or nothing."""
-    if raw == SNAPSHOT:
+    if raw == snapshot:
         return [raw, None]
     try:
         return records.renewal_record(raw)
@@ -626,65 +717,142 @@ def renewal_contents(raw):
         return [None, None]
 
 
-def first_token_case(item, vector=timed):
-    """The RSA token at a validation time."""
-    first, now = first_token(), tokens.micros(item['validationTime'])
+def first_token_case(item, vector=timed, first=None, snapshot=SNAPSHOT):
+    """The RSA token at a validation time. A test can give another result of its reader."""
+    root = rsa_root(item)
+    first, now = first or first_token(root, snapshot), tokens.micros(item['validationTime'])
     deadline = tokens.micros(item.get('deadline', timed['timestampDeadline']))
-    facts = revocation_facts(item, item['validationTime'])
+    facts = revocation_facts(item, item['validationTime'],
+                             vector if has_certificates(vector) else revoked)
     need(now >= first['genTimeMicros'], 'validation before the RSA token')
+    need(tokens.within_validity(first), 'validity of the RSA certificates')
     limits = revoked_limits(facts, first['certificate'], first['key'], first['latest'])
     if 'evidence' not in item:
         need(not limits and now < deadline and all(now <= end for end in first['ends']),
              'RSA token without a renewal')
         return 'counts'
-    held = renewal_contents(covered_bytes(renewal, item['evidence']['record']))
-    need(held[0] == SNAPSHOT, 'snapshot in the record')
-    need(held[1] == RSA_ROOT, 'RSA root in the record')
-    latest = timed_chain(item['evidence'], renewal, min(deadline, *first['ends'], *limits),
+    covered = renewal_bytes(item['evidence']['record'], vector)
+    held = renewal_contents(covered, snapshot)
+    need(held[0] == snapshot, 'snapshot in the record')
+    need(held[1] == root, 'RSA root in the record')
+    latest = timed_chain(item['evidence'], covered, min(deadline, *first['ends'], *limits),
                          item['validationTime'], vector, facts)
     need(latest >= first['genTimeMicros'], 'renewal before the RSA token')
     return 'counts'
 
 
+def renewed_first_token(root, renewed, first=None):
+    """The older caller without a validation time, which always requires a renewal: the covered
+    bytes and the token of it, or None. A renewal with an RSA token has None as its token."""
+    first = first or first_token(root)
+    if not tokens.within_validity(first):
+        return 'first-token-outside-its-certificates'
+    if renewed is None:
+        return 'no-renewal'
+    raw, token = renewed
+    if token is None:
+        return 'renewal-not-post-quantum'
+    snapshot, held, *_ = renewal_contents(raw)
+    if tokens.latest_time(token) >= min(tokens.micros(renewal['timestampDeadline']), *first['ends']):
+        return 'renewal-too-late'
+    if not tokens.within_validity(token):
+        return 'renewal-outside-its-certificates'
+    if snapshot != SNAPSHOT:
+        return 'snapshot-not-covered'
+    return 'counts' if held == root else 'root-not-covered'
+
+
+def second_rsa_token(name):
+    """The stored RSA token over the snapshot, as a renewal that is not post-quantum."""
+    source = load(name)
+    responses.response(decode(source['laterResponseDerBase64']),
+                       decode(source['laterRequestDerBase64']), SNAPSHOT, RSA_ROOT)
+    return SNAPSHOT, None
+
+
+def rsa_validity_case(item):
+    stated = item['renewal']
+    if stated is None:
+        return renewed_first_token(rsa_root(item), None)
+    if isinstance(stated, str):
+        return renewed_first_token(rsa_root(item), second_rsa_token(stated))
+    return renewed_first_token(rsa_root(item), renewal_of(stated, rsa_validity))
+
+
+def renewal_of(stated, vector):
+    """The record and the token of a renewal whose vector has them under the root named root."""
+    raw = renewal_bytes(stated['record'], vector)
+    return raw, tokens.token(decode(vector['tokens'][stated['token']]['tokenDerBase64']), raw,
+                             decode(vector['rootsDerBase64']['root']))
+
+
+def rsa_period_case(item):
+    """Whether both callers find the token inside periods that the stored certificates do not have."""
+    first = {**first_token(), 'validity': [
+        [tokens.micros(time) for time in item[name]] for name in ('signerPeriod', 'rootPeriod')]}
+    without_time = renewed_first_token(RSA_ROOT, None, first)
+    try:
+        first_token_case({'validationTime': '2026-12-01T00:00:00Z'}, rsa_validity, first)
+    except Refused as refusal:
+        need(str(refusal) == 'validity of the RSA certificates' and
+             without_time == 'first-token-outside-its-certificates', 'the two callers differ')
+        return False
+    need(without_time == 'no-renewal', 'the two callers differ')
+    return True
+
+
+def rsa_root_periods():
+    """Whether this reader finds the periods that the validity vector states."""
+    return all(first_token(rsa_root({'rsaRoot': name}))['validity'] == [
+        [tokens.micros(time) for time in period]
+        for period in (rsa_validity['certificatePeriods']['rsa'], stated)]
+        for name, stated in rsa_validity['rootPeriods'].items())
+
+
+def no_revocation_case(item):
+    """A token of the vector over the operation, or the stored RSA response under a root of it."""
+    if 'token' in item:
+        return critical_case(item, no_revocation)
+    stored = next(case for case in rsa['cases'] if case['id'] == 'stored-response')
+    responses.response(decode(stored['responseDerBase64']), decode(stored['requestDerBase64']),
+                       decode(rsa['coveredBase64'][stored['covered']]),
+                       decode(no_revocation['rootsDerBase64'][item['rsaRoot']]))
+    return 'read'
+
+
 def renewal_case(item):
-    """The older caller without a validation time, which always requires a renewal."""
-    first, name = first_token(), item['renewal']
-    without = {'jwsSignature': 'does-not-count'}
+    """The older caller, and the decision on the JWS signature by the same renewal."""
+    name, without = item['renewal'], {'jwsSignature': 'does-not-count'}
     if name is None:
-        return {'firstToken': 'no-renewal', **without}
+        return {'firstToken': renewed_first_token(RSA_ROOT, None), **without}
     if name == 'later-timestamp.json':
-        source = load(name)
-        responses.response(decode(source['laterResponseDerBase64']),
-                           decode(source['laterRequestDerBase64']), SNAPSHOT, RSA_ROOT)
-        return {'firstToken': 'renewal-not-post-quantum', **without}
+        return {'firstToken': renewed_first_token(RSA_ROOT, second_rsa_token(name)), **without}
     stated = renewal['tokens'][name]
     raw = covered_bytes(renewal, stated['covered'])
     token = tokens.token(decode(stated['tokenDerBase64']), raw, decode(renewal['trustAnchorDerBase64']))
-    latest, within = tokens.latest_time(token), tokens.within_validity(token)
-    snapshot, root, *key = renewal_contents(raw)
-    result = 'counts'
-    if latest >= min(tokens.micros(renewal['timestampDeadline']), *first['ends']):
-        result = 'renewal-too-late'
-    elif not within:
-        result = 'renewal-outside-its-certificates'
-    elif snapshot != SNAPSHOT:
-        result = 'snapshot-not-covered'
-    elif root != RSA_ROOT:
-        result = 'root-not-covered'
-    signature = (latest < tokens.micros(renewal['jwsDeadline']) and within and
-                 snapshot == SNAPSHOT and
-                 key == [bytes.fromhex(load('optional-jws.json')['publicKeySpkiDerHex'])])
-    return {'firstToken': result, 'jwsSignature': 'counts' if signature else 'does-not-count'}
+    return {'firstToken': renewed_first_token(RSA_ROOT, (raw, token)), 'jwsSignature': jws_signature(raw, token)}
+
+
+def jws_signature(raw, token):
+    """Whether the Ed25519 signature of the JWS counts through the same renewal."""
+    snapshot, _, *key = renewal_contents(raw)
+    counts = (tokens.latest_time(token) < tokens.micros(renewal['jwsDeadline']) and
+              tokens.within_validity(token) and snapshot == SNAPSHOT and
+              key == [JWS_KEY])
+    return 'counts' if counts else 'does-not-count'
 
 
 def checkpoint_coverage_case(item):
+    return checkpoint_coverage([
+        (stated, covered_bytes(log_coverage, stated['covered']), log_coverage['trustAnchorDerBase64'])
+        for stated in (log_coverage['tokens'][name] for name in item['tokens'])])
+
+
+def checkpoint_coverage(given):
     """Whether one of the tokens covers each Ed25519 checkpoint signature in time."""
     counts = dict.fromkeys(CHECKPOINTS, False)
-    for name in item['tokens']:
-        stated = log_coverage['tokens'][name]
-        raw = covered_bytes(log_coverage, stated['covered'])
-        token = tokens.token(decode(stated['tokenDerBase64']), raw,
-                             decode(log_coverage['trustAnchorDerBase64']))
+    for stated, raw, root in given:
+        token = tokens.token(decode(stated['tokenDerBase64']), raw, decode(root))
         try:
             key, *held = records.checkpoint_record(raw)
         except Refused:
@@ -759,21 +927,160 @@ def checkpoint_time_case(item, vector=timed):
     results = {}
     for name, note in CHECKPOINTS.items():
         try:
-            need(name in item, 'no chain for a checkpoint')
-            raw = covered_bytes(log_coverage, item[name]['record'])
+            need(name in item, 'no coverage')
+            stated = item[name]['record']
+            raw = covered_bytes(log_coverage, stated) if stated in log_coverage['covered'] else \
+                decode(vector['recordsBase64'][stated])
             try:
                 key, *held = records.checkpoint_record(raw)
             except Refused:
                 raise Refused('checkpoint record') from None
             need(key == ed25519['publicKeyRawHex'], 'log key in the record')
             need(note in held, 'checkpoint in the record')
-            timed_chain(item[name], log_coverage, timed['checkpointDeadline'], item['validationTime'],
-                        vector, facts)
+            timed_chain(item[name], raw, timed['checkpointDeadline'], item['validationTime'], vector, facts)
             results[name] = 'counts'
         except Refused as refusal:
             results[name] = next(rule for rule in [*timed['rules'], *token_chain['rules'], *revoked['rules']]
                                  if REASONS.get(rule) == str(refusal))
     return results
+
+
+def base64url(text):
+    """The bytes of base64url without padding, which has one text for each byte string."""
+    try:
+        raw = base64.urlsafe_b64decode(text + '=' * (-len(text) % 4))
+    except ValueError:
+        raise Refused('JWS form') from None
+    need(base64.urlsafe_b64encode(raw).rstrip(b'=') == text.encode('ascii'), 'JWS form')
+    return raw
+
+
+def jws_signing_input(raw):
+    """The signing input and the signature of a compact JWS whose header holds only the algorithm EdDSA."""
+    parts = raw.decode('latin-1').split('.')
+    need(len(parts) == 3, 'JWS form')
+    header, _, signature = map(base64url, parts)
+    try:
+        members = records.covered_record(header)
+    except Refused:
+        raise Refused('JWS form') from None
+    need(members == {'alg': 'EdDSA'} and len(signature) == 64, 'JWS form')
+    return '.'.join(parts[:2]).encode('ascii'), signature
+
+
+def verified_jws(snapshot, spki):
+    """The signature of the JWS in the snapshot under the key that the caller holds."""
+    content, signature = jws_signing_input(reader.outer_record(snapshot)[0])
+    prefix, key = spki[:12], spki[12:]
+    need(prefix == JWS_KEY[:12] and len(key) == 32 and curve.key_refusal(key) is None and
+         curve.valid(key, content, signature), 'JWS signature')
+
+
+def jws_signature_at(item, vector=jws_time, snapshot=SNAPSHOT, spki=JWS_KEY):
+    """The Ed25519 signature of the JWS at a validation time."""
+    verified_jws(snapshot, spki)
+    need('evidence' in item, 'no coverage')
+    covered = renewal_bytes(item['evidence']['record'], vector)
+    held, _, *key = renewal_contents(covered, snapshot)
+    need(held == snapshot, 'snapshot in the record')
+    need(key == [spki], 'JWS key in the record')
+    facts = revocation_facts(item, item['validationTime'], vector)
+    timed_chain(item['evidence'], covered, vector['jwsDeadline'], item['validationTime'], vector, facts)
+    return 'counts'
+
+
+def jws_verification_case(item):
+    """The same caller with the snapshot and the key of the case."""
+    return jws_signature_at(item, jws_verified, decode(jws_verified['snapshotsBase64'][item['snapshot']]),
+                            bytes.fromhex(jws_verified['keysSpkiDerHex'][item['key']]))
+
+
+def jws_time_case(item):
+    """The JWS signature and the RSA token with the same evidence."""
+    results = {}
+    for name, call in (('jwsSignature', jws_signature_at),
+                       ('firstToken', lambda item: first_token_case(item, jws_time))):
+        try:
+            results[name] = call(item)
+        except Refused as refusal:
+            results[name] = next(rule for rule in [*jws_time['rules'], *timed['rules'], *token_chain['rules'],
+                                                   *revoked['rules']] if REASONS.get(rule) == str(refusal))
+    return results
+
+
+def beside_rsa_case(item):
+    """The JWS signature and the RSA token in the snapshot of the case. testDeadline is only for the first."""
+    snapshot, results = decode(beside_rsa['snapshotsBase64'][item['snapshot']]), {}
+    vector = {**beside_rsa, 'jwsDeadline': item.get('testDeadline', beside_rsa['jwsDeadline'])}
+    covered = decode(beside_rsa['recordsBase64'][item['evidence']['record']])
+    verified_jws(snapshot, JWS_KEY)
+    held, _, key = renewal_contents(covered, snapshot)
+    need((held, key) == (snapshot, JWS_KEY), 'snapshot in the record')
+    timed_chain(item['evidence'], covered, vector['jwsDeadline'], item['validationTime'], beside_rsa)
+    results['jwsSignature'] = 'counts'
+    try:
+        results['firstToken'] = first_token_case(item, beside_rsa, snapshot=snapshot)
+    except Refused as refusal:
+        rules = [(rule, REASONS.get('rsa ' + rule)) for rule in rsa['rules']]
+        rules += [(rule, REASONS.get(rule)) for rule in token_chain['rules']]
+        results['firstToken'] = next(rule for rule, reason in rules if reason == str(refusal))
+    return results
+
+
+def remembered(function):
+    """The function with its results kept by the bytes of its arguments."""
+    kept = {}
+
+    def call(*given):
+        if given not in kept:
+            try:
+                kept[given] = function(*given), None
+            except Refused as refusal:
+                kept[given] = None, str(refusal)
+        value, reason = kept[given]
+        if reason is not None:
+            raise Refused(reason)
+        return value
+    return call
+
+
+def combination_case(item):
+    """The JWS signature for one record with every chain, pair of root and anchors, time and list of facts."""
+    global verified_jws
+    vector = {'jws-verification.json': jws_verified, 'jws-signature-at-a-validation-time.json': jws_time,
+              'jws-signature-beside-the-rsa-token.json': beside_rsa}[item['vector']]
+    cases = [case for case in vector['cases'] if 'evidence' in case and 'parts' not in vector]
+    lists = [[], [], [], []]
+    if 'parts' in vector:
+        parts = vector['parts']
+        lists = [parts['chains'], [(pair['root'], pair['trusted']) for pair in parts['roots']], parts['times'],
+                 [facts.get('revocations', 'absent') for facts in parts['facts']]]
+    for case in cases:
+        evidence = case['evidence']
+        for values, value in zip(lists, (evidence['chain'], (evidence['root'], evidence['trusted']),
+                                         case['validationTime'], case.get('revocations', 'absent'))):
+            if value not in values:
+                values.append(value)
+    names = {REASONS[rule]: rule for rule in jws_verified['laterRules']}
+    snapshot = decode(jws_verified['snapshotsBase64']['original'])
+    key = bytes.fromhex(jws_verified['keysSpkiDerHex']['original'])
+    plain = tokens.token, verified_jws
+    tokens.token, verified_jws = map(remembered, plain)
+    found = []
+    try:
+        for chain, (root, trusted), time, facts in itertools.product(*lists):
+            given = {'validationTime': time, 'evidence': {
+                'record': item['record'], 'chain': chain, 'root': root, 'trusted': trusted}}
+            if facts != 'absent':
+                given['revocations'] = facts
+            try:
+                found.append(jws_signature_at(given, vector, snapshot, key))
+            except Refused as refusal:
+                found.append(names[str(refusal)])
+    finally:
+        tokens.token, verified_jws = plain
+    return {'count': len(found), 'results': dict(Counter(found)),
+            'sha256': hashlib.sha256('\n'.join(found).encode('utf-8')).hexdigest()}
 
 
 def record_contents():
@@ -796,6 +1103,53 @@ def record_case(kind, item):
     found = {'operation': records.operation_record, 'renewal': records.renewal_record,
              'checkpoints': records.checkpoint_record}[kind](raw)
     need(found == RECORD_CONTENTS[kind], 'covered content')
+
+
+def operation_content(evidence):
+    """The bytes that the first token covers, if they hold the listed signature, its key and its content."""
+    name = evidence['record']
+    raw = operation if name == 'operation' else decode(record_content['recordsBase64'][name])
+    try:
+        held = records.operation_record(raw)
+    except Refused:
+        held = None
+    need(held == RECORD_CONTENTS['operation'], 'covered content')
+    return raw
+
+
+def operation_covered(item):
+    """The steps for a preserved signature, without a validation time."""
+    if 'evidence' not in item:
+        return False
+    token = record_content['tokens'][item['evidence']['chain'][0]['token']]['tokenDerBase64']
+    try:
+        time = tokens.token(tokens.from_base64(token), operation_content(item['evidence']),
+                            decode(record_content['rootsDerBase64']['first']))
+    except Refused as refusal:
+        need(str(refusal) == 'covered content', str(refusal))
+        return False
+    return (tokens.within_validity(time) and
+            tokens.latest_time(time) < tokens.micros(record_content['operationDeadline']))
+
+
+def operation_signature_at(item):
+    """The signature of the operation record at a validation time."""
+    need('evidence' in item, 'no coverage')
+    covered = operation_content(item['evidence'])
+    facts = revocation_facts(item, item['validationTime'], record_content)
+    timed_chain(item['evidence'], covered, record_content['operationDeadline'], item['validationTime'],
+                record_content, facts)
+    return 'counts'
+
+
+def record_content_case(item):
+    """Both results for the same evidence."""
+    try:
+        result = operation_signature_at(item)
+    except Refused as refusal:
+        result = next(rule for rule in [*record_content['rules'], *token_chain['rules'], *revoked['rules']]
+                      if REASONS.get(rule) == str(refusal))
+    return {'withoutAValidationTime': operation_covered(item), 'atTheValidationTime': result}
 
 
 def token_list(vector, items):
@@ -834,14 +1188,18 @@ def log_time_contents(name):
         content, _, signature = jws.rpartition(b'.')
         return base64.urlsafe_b64decode(signature + b'=='), None, content.hex()
     try:
-        signature, key, content = records.operation_record(covered_bytes(log_time, name))
+        signature, key, content = records.operation_record(log_time_bytes(name))
     except Refused:
         raise Refused('covered content') from None
     return bytes.fromhex(signature), key, content
 
 
+def log_time_bytes(name):
+    return covered_bytes(rule_order if name in rule_order['covered'] else log_time, name)
+
+
 def log_time_case(item):
-    log_time_decision(item, log_time['verificationTime'])
+    log_time_decision(item, item.get('verificationTime', log_time['verificationTime']))
 
 
 def log_time_decision(item, verification_time):
@@ -850,7 +1208,7 @@ def log_time_decision(item, verification_time):
     if name == 'log-proof.json':
         covered, policy, scheme = 'jws', ed25519, 'ed25519-external'
     else:
-        stated, scheme = log_time['proofs'][name], 'ml-dsa-87'
+        stated, scheme = {**log_time['proofs'], **rule_order['proofs']}[name], 'ml-dsa-87'
         covered, policy = stated['covered'], log_time['keys']['log']
     keys = {**log_time['keys'], 'log-test-policy.json': ed25519}
     need(source is not None and
@@ -867,7 +1225,7 @@ def log_time_decision(item, verification_time):
              'checkpointNote': decode(stated['checkpointNoteBase64']),
              'entryBundle': decode(stated['entryBundleBase64']),
              'levelZeroTile': decode(stated['levelZeroTileBase64'])}
-    logged = jws if covered == 'jws' else covered_bytes(log_time, covered)
+    logged = jws if covered == 'jws' else log_time_bytes(covered)
     entry = reader.log_entry if covered == 'jws' else reader.record_entry
     previous = decode(stated['previousCheckpointBase64'])
     result = reader.log_proof(logged, proof, policy, previous, entry)
@@ -894,7 +1252,7 @@ def key_end_case(item):
                          now, item.get('evidence'))
 
 
-def after_key_end(time, note, log_key, source, now, evidence):
+def after_key_end(time, note, log_key, source, now, evidence, vector=key_end):
     """The rules on the end of trust in the key that signed the time."""
     if 'trustedUntil' not in source:
         return 'counts'
@@ -904,7 +1262,7 @@ def after_key_end(time, note, log_key, source, now, evidence):
     need(evidence is not None, 'no token after the end of the log key')
 
     def covered(name):
-        return operation if name == 'operation' else decode(key_end['recordsBase64'][name])
+        return operation if name == 'operation' else decode(vector['recordsBase64'][name])
     first, *later = evidence['chain']
     try:
         key, *notes = records.checkpoint_record(covered(evidence['record']),
@@ -913,21 +1271,27 @@ def after_key_end(time, note, log_key, source, now, evidence):
         raise Refused('log time record') from None
     need(key == log_key, 'log key in the record')
     need(note in notes, 'checkpoint in the record')
-    links = [(decode(key_end['tokens'][link['token']]['tokenDerBase64']), covered(name))
+    links = [(decode(vector['tokens'][link['token']]['tokenDerBase64']), covered(name))
              for link, name in [(first, evidence['record']),
                                 *((link, link['record']) for link in later)]]
     try:
-        latest = chain_of_tokens(links, key_end, evidence, source['trustedUntil'], now)
+        latest = chain_of_tokens(links, vector, evidence, source['trustedUntil'], now)
     except Refused as refusal:
         raise Refused(f'chain, {refusal}') from None
     need(time <= latest, 'checkpoint later than its token')
     return 'counts'
 
 
-def stored_end_case(item):
+def stored_case(name):
+    return next(case for group in ('older', 'changes') for case in record_older[group]
+                if case['id'] == name)
+
+
+def stored_end_case(item, vector=key_end):
     """The same rules for a stored proof and for each key of a key change."""
-    used = next(case for group in ('older', 'changes') for case in record_older[group]
-                if case['id'] == item['use'])
+    used = stored_case(item['use'])
+    if 'proof' in item:
+        used = {**used, **{name: {**used[name], 'proof': item['proof']} for name in ('oldKey', 'newKey')}}
     now, results = item['validationTime'], {}
     steps = {name: record_older_step(used, name, now) for name in ('oldKey', 'newKey')
              if name in used}
@@ -942,7 +1306,7 @@ def stored_end_case(item):
         _, time, note = result['from'] if result['index'] < result['from'][0] else result['to']
         try:
             after_key_end(time * 1000000, note, record_older['keys'][key]['publicKeyRawHex'],
-                          source, now, item.get('evidence'))
+                          source, now, item.get('evidence'), vector)
         except Refused as refusal:
             results[name] = next(rule for rule in key_end['rules']
                                  if REASONS.get(rule) == str(refusal))
@@ -992,6 +1356,15 @@ def record_older_case(item):
     results = reader.key_change(old, record_older_step(item, 'newKey'))
     return {'oldKey': key_coverage(results['oldKey'], item['sources']['old']),
             'newKey': key_coverage(results['newKey'], item['sources']['new'])}
+
+
+def rule_order_chain(item):
+    """A chain of an earlier vector, perhaps with the one record that the new vector adds."""
+    source, deadline = {'timestamp-token-chain.json': (token_chain, 'classicalDeadline'),
+                        'timestamp-certificate-revoked.json': (revoked, 'operationDeadline')}[item['vector']]
+    source = {**source, 'recordsBase64': {**source['recordsBase64'], **rule_order['recordsBase64']}}
+    facts = revocation_facts(item, item['validationTime'], source)
+    return token_chain_case({**item, **item['evidence']}, source, deadline, facts)
 
 
 RECORD_CONTENTS = record_contents()
@@ -1047,8 +1420,23 @@ def usage_root_case(item):
 
 def rsa_tst_info_case(item):
     stored = next(case for case in rsa['cases'] if case['id'] == 'stored-response')
+    signer = tokens.token_certificate(decode(rsa['rootsDerBase64']['signer']), 'signer', rsa=True)
     responses.tst_info(bytes.fromhex(item['tstInfoHex']),
-                       decode(rsa['coveredBase64'][stored['covered']]))
+                       decode(rsa['coveredBase64'][stored['covered']]), signer['subject'])
+    return 'read'
+
+
+def token_value_case(item):
+    """A token of the vector, with the changes of the item if it has any."""
+    tokens.token(with_changes(decode(token_values['tokens'][item['token']]['tokenDerBase64']),
+                              item.get('changes', [])), operation,
+                 decode(token_values['rootsDerBase64']['root']))
+    return 'read'
+
+
+def rsa_certificate_case(item):
+    tokens.token_certificate(with_changes(decode(rsa['rootsDerBase64']['signer']), item['changes']),
+                             'RSA certificate chain', rsa=True)
     return 'read'
 
 
@@ -1122,6 +1510,23 @@ REASONS = {
     'record-repeated-name': 'repeated name in a record', 'record-hex': 'hex in a record',
     'record-base64': 'base64 in a record', 'record-format': 'format of a record',
     'record-array': 'array in a record',
+    # record-form-boundaries.json and log-older-proof-small-trees.json
+    'outer-repeated-name': 'repeated name', 'outer-log-without-response': 'log without response',
+    'outer-bom': 'JSON', 'later-format': 'later format', 'later-trailing': 'later end',
+    'later-snapshot-fields': 'later snapshot fields', 'consistency-node': 'path node',
+    # The five Ed25519 vectors
+    **{f'{name} public key {text}': reason for name in ('synthetic COSE_Key', 'trusted log') for text, reason in
+       (('has small order', 'key of small order'), ('is not a canonical Ed25519 point', 'key encoding'))},
+    'ed25519-encoding': 'key encoding', 'ed25519-small-order': 'key of small order',
+    'ed25519-key-length': 'key length', 'cose-key-shape': 'COSE key form', 'lowercase-hex': 'hex',
+    # source-v6-cbor-head-forms.json
+    'cbor-head byte-string-type': 'CBOR argument|CBOR shortest form',
+    'byte-string-shortest': 'CBOR shortest form', 'support-shortest': 'CBOR shortest form',
+    'support-key': 'map key',
+    # log-proof-artifact-forms.json
+    'stored artifact-form': 'artifact rendering|artifact index', 'entry': 'entry of the JWS',
+    'tile': 'tile content', 'inclusion-path': 'root from the entry',
+    'consistency-path': 'consistency',
     # record-reader-boundaries.json
     'record-depth': 'depth of a document', 'outer-names': 'record names',
     'artifact-depth': 'depth of a document', 'artifact-index': 'artifact index',
@@ -1129,6 +1534,8 @@ REASONS = {
     'artifact-path': 'path node', 'checkpoint-size': 'note size', 'entry-count': 'entry count',
     'tile-width': 'tile length', 'log-scheme': 'log scheme', 'log-key-id': 'key ID',
     'log-key': 'key',
+    # support-list-length.json
+    'support-list-length': 'support list length',
     # timestamp-token-chain.json
     'no-token': 'empty chain', 'renewal-record': 'renewal record',
     'token-not-covered': 'renewed token', 'root-not-trusted': 'trust anchor',
@@ -1169,7 +1576,11 @@ REASONS = {
     'no-renewal': 'RSA token without a renewal',
     'snapshot-not-covered': 'snapshot in the record', 'root-not-covered': 'RSA root in the record',
     'earlier-than-the-first-token': 'renewal before the RSA token',
-    'no-coverage': 'no chain for a checkpoint', 'checkpoint-record': 'checkpoint record',
+    'no-coverage': 'no coverage', 'checkpoint-record': 'checkpoint record',
+    # jws-signature-at-a-validation-time.json
+    'jws-key-not-covered': 'JWS key in the record',
+    # jws-verification.json
+    'jws-not-read': 'JWS form', 'jws-not-verified': 'JWS signature',
     # rsa-timestamp-response.json; the word rsa comes before the rule
     'rsa response-form': 'response form', 'rsa status': 'response status',
     'rsa no-token': 'response without a token', 'rsa token-form': 'RSA token form',
@@ -1186,6 +1597,10 @@ REASONS = {
     'signed-data-version': 'signed data version', 'signer-version': 'signer version',
     'tst-info-version': 'TSTInfo version', 'attribute-order': 'attribute order',
     'rsa attribute-order': 'RSA attribute order',
+    # rsa-timestamp-certificate-validity.json
+    'first-token-outside-its-certificates': 'validity of the RSA certificates',
+    # timestamp-token-values.json
+    'token-form': 'TSTInfo fields', 'signature': 'token signature', 'rsa tsa-name': 'RSA tsa name',
     # Timestamp tokens: rule names, then the error texts of the older vectors
     'outside-the-validity-period': 'certificate validity',
     'token-attribute-tag': 'attribute form', 'token-certificates': 'certificates',
@@ -1241,6 +1656,14 @@ GROUPS = {
         {'cases': key_change_case}, []),
     'timestamp-token-fields.json': (
         token_fields, {'tokens': lambda item: read_token(token_case(token_fields, item))}, []),
+    'timestamp-token-not-read.json': ({
+        **{group: [{**item, 'result': 'refused', 'rule': item['expected']} for item in not_read[group]]
+           for group in ('cases', 'algorithms')},
+        'fieldTokens': [{'id': item['id'], 'token': item['token'], **({'result': 'accepted'} if item['id'] == 'control'
+                         else {'result': 'refused', 'rule': 'token-not-verified'})} for item in token_fields['tokens']]},
+        {'cases': not_read_case, 'algorithms': algorithm_case, 'fieldTokens': field_token_case}, []),
+    'support-list-length.json': (
+        support_length, {'supportLists': lambda item: reader.supported_pairs(item['list']) and None}, []),
     'timestamp-token-form.json': ({
         'read': [token_case(token_form, item, latestTime=tokens.micros(item['latestTime']))
                  for item in token_form['read']],
@@ -1363,6 +1786,31 @@ GROUPS = {
         'chains': lambda item: revoked_chain_case(item, token_versions),
         'firstLinks': lambda item: token_chain_case(item, token_versions, 'operationDeadline'),
         'rsa': rsa_root_case, 'rsaTstInfos': rsa_tst_info_case}, ['superseded']),
+    'rsa-timestamp-certificate-validity.json': ({
+        'cases': [{**item, 'result': 'accepted'} if item['expected'] == 'counts' else
+                  {**item, 'result': 'refused', 'rule': item['expected']}
+                  for item in rsa_validity['cases']],
+        **{group: [{**item, 'result': 'accepted'} for item in rsa_validity[group]]
+           for group in ('withoutValidationTime', 'periods')},
+    }, {'cases': lambda item: first_token_case(item, rsa_validity),
+        'withoutValidationTime': rsa_validity_case, 'periods': rsa_period_case}, []),
+    'timestamp-certificate-no-revocation-extension.json': ({
+        'cases': [{**item, **({'result': 'accepted'} if item['expected'] == 'read' else
+                              {'result': 'refused', 'rule': ('rsa ' if 'rsaRoot' in item else '') +
+                               item['expected']})} for item in no_revocation['cases']],
+    }, {'cases': no_revocation_case}, []),
+    'timestamp-token-values.json': ({
+        group: [{**item, 'in': 'response',
+                 **({'result': 'accepted'} if item['expected'] in ('read', 'counts') else
+                    {'result': 'refused',
+                     'rule': ('rsa ' if group.startswith('rsa') else '') + item['expected']})}
+                for item in token_values[group]]
+        for group in ('cases', 'changed', 'chains', 'rsaTstInfos', 'rsa', 'rsaCertificates')
+    }, {
+        'cases': token_value_case, 'changed': token_value_case,
+        'chains': lambda item: revoked_chain_case(item, token_values),
+        'rsaTstInfos': rsa_tst_info_case, 'rsa': lambda item: rsa_root_case(item) and 'counts',
+        'rsaCertificates': rsa_certificate_case}, []),
     'timestamp-key-usage-encoding.json': ({
         group: [{**item, 'root': 'root', 'in': 'root' if group == 'rsaRoots' else 'response',
                  **({'result': 'accepted'} if item['expected'] in ('read', 'counts') else
@@ -1481,6 +1929,242 @@ GROUPS['record-reader-boundaries.json'] = ({
     'empty': boundary_verification, 'policies': boundary_policy}.items()}, [])
 
 
+def form_record_case(item):
+    """The changed record, with the texts of the case around it and in its place."""
+    value = item['item']
+    document = holder = form_document(value['document'])
+    for name in value['at'][:-1]:
+        holder = holder[name]
+    holder[value['at'][-1]] = 'the place of the change'
+    whole = json.dumps(document, separators=(',', ':'), ensure_ascii=False)
+    text = whole.replace('"the place of the change"', value['value'])
+    raw = (value.get('before', '') + text + value.get('after', '')).encode('utf-8')
+    found = BOUNDARY_READERS[value['document']](raw)
+    usual = BOUNDARY_READERS[value['document']](
+        json.dumps(form_document(value['document'])).encode('utf-8'))
+    need(found == (usual[:1] if value['expected'] == 'read-without-notes' else usual),
+         'content of the record')
+
+
+def form_document(name):
+    need(record_boundaries['documents'][name] == boundaries['documents'][name], 'document')
+    return boundary_document(name)
+
+
+def form_caller_case(item):
+    evidence, decided = item['evidence'], record_boundaries['decided']
+    if item['caller'] == 'logTime':
+        return after_key_end(tokens.micros(decided['time']), decode(decided['noteBase64']),
+                             decided['publicKeyRawHex'], {'trustedUntil': decided['trustedUntil']},
+                             decided['validationTime'], evidence, record_boundaries)
+    link, = evidence['chain']
+    return checkpoint_coverage([(record_boundaries['tokens'][link['token']],
+                                 decode(record_boundaries['recordsBase64'][evidence['record']]),
+                                 record_boundaries['rootsDerBase64'][evidence['root']])])
+
+
+def form_outer_case(item):
+    found = reader.outer_record(item['item']['text'].encode('utf-8'))
+    if item['result'] == 'accepted':
+        value = json.loads(item['item']['text'])
+        need(list(found) == [value[name] and decode(value[name]) for name in reader.OUTER_NAMES[1:]],
+             'content of the outer record')
+
+
+def small_tree_case(item):
+    proof = reader.proof_artifact(decode(small_trees['proofArtifactsBase64'][item['proof']]))
+    result = reader.older_log_proof(jws, proof, item['consistencyPathHex'],
+                                    transition_policies['ml-dsa-87'],
+                                    decode(small_trees['notes'][item['accepted']]))
+    return result and None
+
+
+def with_result(items):
+    return [{'id': item['id'], 'item': item, **(
+        {'result': 'accepted'} if item['expected'] in ('read', 'read-without-notes') else
+        {'result': 'refused', 'rule': item['expected']})} for item in items]
+
+
+GROUPS['record-form-boundaries.json'] = ({
+    **{group: with_result(record_boundaries[group]) for group in ('records', 'outer', 'later')},
+    'callers': [{**item, 'result': 'refused', 'rule': item['expected']}
+                if item['expected'] == 'checkpoint-not-covered' else {**item, 'result': 'accepted'}
+                for item in record_boundaries['callers']],
+}, {'records': form_record_case, 'callers': form_caller_case, 'outer': form_outer_case,
+    'later': lambda item: reader.later_record(decode(item['item']['base64'])) and None}, [])
+GROUPS['caller-rule-order.json'] = ({
+    **{group: [{**item, 'result': 'accepted'} if item['expected'] == 'counts' else
+               {**item, 'result': 'refused', 'rule': ' '.join(filter(None, [item['expected'], item.get('chainRule')]))}
+               for item in rule_order[group]] for group in ('firstToken', 'logTime', 'chains', 'keyEnd')},
+    **{group: [{**item, 'result': 'accepted'} for item in rule_order[group]]
+       for group in ('olderCaller', 'jwsSignature', 'storedEnd')},
+    'storedProofs': [{**item, 'result': 'refused', 'rule': stored_case(item['use'])['rule']}
+                     if item['expected'] == 'proof-refused' else {**item, 'result': 'accepted'}
+                     for item in rule_order['storedProofs']],
+    'checkpoints': [{**item, 'result': 'accepted', 'expected': dict.fromkeys(CHECKPOINTS, item['expected'])}
+                    for item in rule_order['checkpoints']],
+}, {'firstToken': lambda item: first_token_case(item, rule_order),
+    'olderCaller': lambda item: renewed_first_token(rsa_root(item), renewal_of(item['renewal'], rule_order)),
+    'jwsSignature': lambda item: jws_signature(*renewal_of(item['renewal'], rule_order)),
+    'logTime': lambda item: log_time_case(item) or 'counts',
+    'storedProofs': lambda item: record_older_case({**stored_case(item['use']), 'sources': item['sources']}),
+    'storedEnd': lambda item: stored_end_case(item, rule_order),
+    'checkpoints': lambda item: checkpoint_time_case(
+        {**item, **dict.fromkeys(CHECKPOINTS, item['evidence'])}, rule_order),
+    'chains': rule_order_chain, 'keyEnd': key_end_case}, [])
+GROUPS['jws-signature-at-a-validation-time.json'] = (
+    {'cases': [{**item, 'result': 'accepted'} for item in jws_time['cases']]}, {'cases': jws_time_case}, [])
+GROUPS['jws-verification.json'] = ({'cases': [
+    {**item, 'result': 'accepted'} if item['expected'] == 'counts' else
+    {**item, 'result': 'refused', 'rule': item['expected']} for item in jws_verified['cases']]}, {'cases': jws_verification_case}, [])
+
+GROUPS['jws-signature-beside-the-rsa-token.json'] = ({
+    'cases': [{**item, 'result': 'accepted'} for item in beside_rsa['cases']],
+    'combinations': [{**item, 'result': 'accepted', 'expected': {name: item[name] for name in ('count', 'results', 'sha256')}}
+                     for item in beside_rsa['combinations']],
+}, {'cases': beside_rsa_case, 'combinations': combination_case}, [])
+
+GROUPS['operation-record-content.json'] = (
+    {'cases': [{**item, 'result': 'accepted'} for item in record_content['cases']]},
+    {'cases': record_content_case}, [])
+
+
+
+def equation_case(item):
+    """The three equations and the result for the signature that the parameters give."""
+    generator, message = bytes.fromhex(equation['torsionGeneratorHex']), item['message'].encode()
+    key = curve.point_of(equation['privateScalar'], item['keyTorsion'], generator)
+    signature = curve.signature_of(item, key, message, generator)
+    names = ('withoutCofactor', 'withoutCofactorAndReduction', 'withCofactor')
+    return {'equations': dict(zip(names, curve.equations(key, message, signature))),
+            'valid': reader.operation_signature((reader.COSE_KEY + key).hex(), message.hex(), signature.hex())}
+
+
+def proof_with(key, current, previous):
+    """The proof of log-proof.json under another key, with a new signature of both checkpoint texts."""
+    def note(whole, sign):
+        text = whole[:whole.rindex(b'\n\n') + 1]
+        line = bytes.fromhex(ed25519['keyIdHex']) + sign(text)
+        return text + f"\n\u2014 {ed25519['keyName']} ".encode() + base64.b64encode(line) + b'\n'
+
+    proof = reader.proof_artifact(decode(stored['proofArtifactBase64']))
+    return reader.log_proof(jws, {**proof, 'checkpointNote': note(proof['checkpointNote'], current)},
+                            {**transition_policies['ed25519-external'], 'publicKeyRawHex': key.hex()},
+                            note(decode(ed25519['previousCheckpointBase64']), previous)) and None
+
+
+def equation_checkpoints(item):
+    """Both checkpoint texts signed by the public scalar."""
+    generator = bytes.fromhex(equation['torsionGeneratorHex'])
+    key = curve.point_of(equation['privateScalar'], item['keyTorsion'], generator)
+    return proof_with(key, *(lambda text, parameters=item[name]: curve.signature_of(parameters, key, text, generator)
+                             for name in ('current', 'previous')))
+
+
+def identity_key_case(item):
+    """R is rScalar times the base point and S is given, so the signature does not depend on the message."""
+    key = bytes.fromhex(item['publicKeyHex'])
+    signature = curve.encode(curve.times(identity_key['rScalar'], curve.BASE)) + \
+        identity_key['s'].to_bytes(32, 'little')
+    if item['place'] == 'operation':
+        return reader.operation_signature((reader.COSE_KEY + key).hex(), b'any message'.hex(), signature.hex())
+    if item['place'] == 'checkpoints':
+        return proof_with(key, lambda text: signature, lambda text: signature)
+    text = b'.'.join(jws.split(b'.')[:2] + [base64.urlsafe_b64encode(signature).rstrip(b'=')])
+    snapshot = json.dumps({**json.loads(SNAPSHOT), 'compactJwsBase64': base64.b64encode(text).decode()}).encode()
+    return jws_signature_at({}, jws_verified, snapshot, JWS_KEY[:12] + key)
+
+
+GROUPS['ed25519-signature-equation.json'] = ({
+    'cases': [{**item, 'result': 'accepted', 'expected': {'equations': item['equations'], 'valid': item['expected']}}
+              for item in equation['cases']],
+    'checkpoints': [{'id': item['id'], **item, **({'result': 'accepted', 'expected': None} if item['expected'] == 'verified'
+                     else {'result': 'refused', 'rule': item['expected']})} for item in equation['checkpoints']],
+}, {'cases': equation_case, 'checkpoints': equation_checkpoints}, [])
+GROUPS['ed25519-identity-key.json'] = ({'cases': [
+    {**item, 'result': 'refused', 'rule': item['expected']} for item in identity_key['cases']]},
+    {'cases': identity_key_case}, [])
+GROUPS['ed25519-public-key-boundary.json'] = ({
+    group: [{**item, 'id': item['publicKeyHex'], 'result': 'refused', 'rule': rule} for item in key_boundary[group]]
+    for group, rule in (('smallOrderPoints', 'ed25519-small-order'), ('nonCanonicalEncodings', 'ed25519-encoding'),
+                        ('notOnCurve', 'ed25519-encoding'))
+}, dict.fromkeys(('smallOrderPoints', 'nonCanonicalEncodings', 'notOnCurve'),
+                 lambda item: reader.ed25519_key(bytes.fromhex(item['publicKeyHex']))), [])
+GROUPS['ed25519-public-key-accepted.json'] = (
+    {'keys': with_result(key_accepted['keys'])},
+    {'keys': lambda item: reader.ed25519_key(bytes.fromhex(item['item']['publicKeyHex']))}, [])
+
+
+def admission_case(item):
+    """The operation of operation-evidence.json with the key or the signature of the case."""
+    if item['group'] == 'rawKey':
+        return reader.ed25519_key(bytes.fromhex(item['hex']))
+    _, key, signed = RECORD_CONTENTS['operation']
+    signature = RECORD_CONTENTS['operation'][0]
+    if item['group'] == 'syntheticCoseKey':
+        key = item['hex']
+    else:
+        signature = item['hex']
+    return reader.operation_signature(key, signed, signature)
+
+
+ADMISSION = {  # The result of each input that is not refused, or the rule that refuses it.
+    'rawKey': {'shortHex': 'ed25519-key-length', 'exactHex': None, 'longHex': 'ed25519-key-length'},
+    'syntheticCoseKey': {'shortHex': 'cose-key-shape', 'exactHex': True, 'longHex': 'cose-key-shape',
+                         'nonLowercaseHex': 'lowercase-hex'},
+    'syntheticSignature': {'exactHex': True, 'sameWidthInvalidHex': False, 'shortHex': False, 'longHex': False},
+}
+GROUPS['ed25519-key-admission.json'] = ({'cases': [
+    {'id': f'{group} {name}', 'group': group, 'hex': admission[group][name],
+     **({'result': 'refused', 'rule': expected} if isinstance(expected, str) else
+        {'result': 'accepted', 'expected': expected})}
+    for group, names in ADMISSION.items() for name, expected in names.items()]}, {'cases': admission_case}, [])
+
+
+def size_digits_case(item):
+    """The proof of log-proof.json with a size of so many digits in its checkpoint."""
+    proof = reader.proof_artifact(decode(stored['proofArtifactBase64']))
+    origin, _, rest = proof['checkpointNote'].split(b'\n', 2)
+    size = item['digit'].encode() * item['count']
+    return reader.log_proof(jws, {**proof, 'checkpointNote': b'\n'.join([origin, size, rest])},
+                            transition_policies['ed25519-external'], decode(ed25519['previousCheckpointBase64']))
+
+
+GROUPS['log-checkpoint-size-digits.json'] = (
+    {'cases': [{**item, 'result': 'refused', 'rule': item['error']} for item in size_digits['cases']]},
+    {'cases': size_digits_case}, [])
+GROUPS['log-older-proof-small-trees.json'] = (
+    {'cases': with_result(small_trees['cases'])},
+    {'cases': lambda item: small_tree_case(item['item'])}, [])
+
+GROUPS['source-v6-cbor-head-forms.json'] = ({'cases': [
+    {**item, 'rule': 'cbor-head byte-string-type'} if item.get('rule') == 'byte-string-type' else item
+    for item in with_result(cbor_heads['cases'])]}, {'cases': lambda item: cbor(item['item'])}, [])
+
+
+def artifact_form_case(item):
+    """The stored proof with the change of the case, read and then verified."""
+    text = decode(stored['proofArtifactBase64']).decode('utf-8')
+    if 'at' in item:
+        document = holder = json.loads(text)
+        for name in item['at'][:-1]:
+            holder = holder[name]
+        holder[item['at'][-1]] = 'the place of the change'
+        whole = json.dumps(document, separators=(',', ':'), ensure_ascii=False)
+        text = whole.replace('"the place of the change"', item['value'])
+    raw = (item.get('before', '') + text + item.get('after', '')).encode('utf-8')
+    return reader.log_proof(jws, reader.proof_artifact(raw), transition_policies['ed25519-external'],
+                            decode(ed25519['previousCheckpointBase64'])) and None
+
+
+GROUPS['log-proof-artifact-forms.json'] = ({'cases': [
+    {'id': item['id'], 'item': item, **(
+        {'result': 'accepted'} if item['expected'] == 'verified' else
+        {'result': 'refused', 'rule': 'stored artifact-form' if item['expected'] == 'artifact-form'
+         else item['expected']})} for item in artifact_forms['cases']]},
+    {'cases': lambda item: artifact_form_case(item['item'])}, [])
+
+
 def expectation(group, item):
     """Returns the rule or error of a refused case, or None for an accepted one."""
     if 'result' in item:
@@ -1545,6 +2229,9 @@ def main():
     failed = bool(differences) or len(outcomes) != CASES
     if not stated_times():
         print('different: the times that the vectors state for the RSA token')
+        failed = True
+    if not rsa_root_periods():
+        print('different: the periods that the vector states for the RSA certificates')
         failed = True
     # No statement of LITERAL is about the last vector, and its long cases take time.
     for left_out, expected in LITERAL.items():

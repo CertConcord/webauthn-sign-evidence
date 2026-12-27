@@ -2,10 +2,11 @@
 
 It follows the text of draft.md, the C2SP documents, RFC 8949 and RFC 9162, and calls no
 module of reference/. The same author wrote both, so equal results are no proof of
-interoperability. Node.js verifies the signatures through verify.mjs.
+interoperability. Node.js verifies the ML-DSA-87 signatures through verify.mjs, and ed25519.py
+holds the rules for Ed25519.
 
-tokens.py reads the ML-DSA-87 timestamp tokens. Nothing here reads RSA tokens, operation
-evidence or the conditional args model, or checks an Ed25519 key for small order. A refusal raises Refused with a short reason.
+tokens.py reads the ML-DSA-87 timestamp tokens. Nothing here reads RSA tokens or the
+conditional args model. A refusal raises Refused with a short reason.
 """
 import base64
 import hashlib
@@ -14,6 +15,8 @@ import re
 import struct
 import subprocess
 from pathlib import Path
+
+import ed25519
 
 SAFE = 2 ** 53 - 1
 LIMIT = 131072
@@ -60,12 +63,13 @@ _node = None
 
 
 def signature_valid(algorithm, key, message, signature):
+    if algorithm == 'ed25519':
+        return ed25519.valid(key, message, signature)
     global _node
     if _node is None:
         _node = subprocess.Popen(['node', str(Path(__file__).with_name('verify.mjs'))],
                                  stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
-    _node.stdin.write(json.dumps({'algorithm': algorithm, 'keyHex': key.hex(),
-                                  'messageHex': message.hex(),
+    _node.stdin.write(json.dumps({'keyHex': key.hex(), 'messageHex': message.hex(),
                                   'signatureHex': signature.hex()}) + '\n')
     _node.stdin.flush()
     answer = _node.stdout.readline().strip()
@@ -81,6 +85,30 @@ def close():
         _node.wait()
         _node.stdout.close()
         _node = None
+
+
+def ed25519_key(raw):
+    """The check that a public key passes before a signature check."""
+    need(len(raw) == 32, 'key length')
+    refusal = ed25519.key_refusal(raw)
+    need(refusal is None, refusal)
+
+
+COSE_KEY = bytes.fromhex('a4010103272006215820')
+
+
+def operation_signature(cose_key, signed, signature):
+    """Whether the signature of an operation record is valid, for the three values in hex."""
+    need(isinstance(cose_key, str) and len(cose_key) == 2 * (len(COSE_KEY) + 32), 'COSE key form')
+    key, signed, signature = (from_hex_text(text) for text in (cose_key, signed, signature))
+    need(key.startswith(COSE_KEY), 'COSE key form')
+    ed25519_key(key[len(COSE_KEY):])
+    return len(signature) == 64 and signature_valid('ed25519', key[len(COSE_KEY):], signed, signature)
+
+
+def from_hex_text(text):
+    need(isinstance(text, str) and re.fullmatch('(?:[0-9a-f]{2})+', text), 'hex')
+    return bytes.fromhex(text)
 
 
 # Checkpoints
@@ -102,6 +130,7 @@ def checkpoint(note, policy):
     origin, size_text, root_text = head[:3]
     need(origin == policy['origin'], 'origin')
     need(re.fullmatch('0|[1-9][0-9]*', size_text), 'size form')
+    need(len(size_text) <= len(str(SAFE)), 'size range')  # int() has a limit on the digits.
     size = int(size_text)
     need(1 <= size <= SAFE, 'size range')
     root = from_base64(root_text, 'root base64')
@@ -115,6 +144,8 @@ def checkpoint(note, policy):
         need(len(origin.encode()) <= 255, 'origin length')
         derived = hashlib.sha256(origin.encode() + b'\n' + ML_DSA_TYPE + key).digest()[:4]
         need(derived == key_id, 'derived key ID')
+    else:
+        ed25519_key(key)
     seen, trusted, timestamp = set(), False, None
     for line in lines:
         need(line.startswith('\u2014 ') and line.count(' ') == 2, 'signature line')
@@ -491,8 +522,10 @@ def algorithm(value):
 def supported_pairs(value):
     """The support list of the pinned v6 text: parents, [children], [supported, ranges]."""
     need(isinstance(value, list) and value, 'support list')
+    need(len(value) <= 64, 'support list length')
 
     def algorithms(part):
+        need(not isinstance(part, list) or len(part) <= 64, 'support list length')
         need(isinstance(part, list) and part and all(map(is_algorithm, part)), 'algorithm list')
         return part
     rest = value[:]

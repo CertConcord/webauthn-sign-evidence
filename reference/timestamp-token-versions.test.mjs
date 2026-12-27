@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import {X509Certificate, createHash, verify} from 'node:crypto';
 import {readFileSync} from 'node:fs';
 import test from 'node:test';
-import {checkFixedToken, elements} from './fixed-timestamp-token.mjs';
+import {certificateForm, checkFixedToken, elements} from './fixed-timestamp-token.mjs';
 import {readRsaResponse, readRsaTstInfo} from './rsa-timestamp-response.mjs';
 import {present} from './superseded.mjs';
 import {chainInput, tokenChain} from './token-chain.mjs';
@@ -21,6 +21,7 @@ const stored = responses.cases.find(({id}) => id === 'stored-response');
 const response = base64(stored.responseDerBase64);
 const covered = base64(responses.coveredBase64[stored.covered]);
 const root = base64(vector.rootsDerBase64.root);
+const {subject} = certificateForm(base64(responses.rootsDerBase64.signer), {rsa: true});
 
 function changed(bytes, changes) {
   for (const {at, remove, insertHex} of [...changes].reverse())
@@ -87,7 +88,7 @@ test('an RSA response follows the same rules', async context => {
 test('the TSTInfo of an RSA response has version 1', async context => {
   for (const {id, tstInfoHex, expected} of vector.rsaTstInfos)
     await context.test(id, () => gives(expected,
-      () => readRsaTstInfo(Buffer.from(tstInfoHex, 'hex'), covered), expected));
+      () => readRsaTstInfo(Buffer.from(tstInfoHex, 'hex'), covered, subject), expected));
   const [, , {content}] = open(elements(elements(response)[0].content)[1].raw).data;
   assert.equal(elements(elements(content)[1].content)[0].content.toString('hex'),
     vector.rsaTstInfos[0].tstInfoHex);

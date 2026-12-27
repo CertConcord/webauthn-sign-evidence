@@ -34,7 +34,7 @@ for (const source of relatedIetfDrafts) {
   assert(Number.isSafeInteger(source.bytes) && source.bytes > 0);
   assert.equal(typeof source.role, 'string');
 }
-for (const source of json('sources.json').timestampRfcs) {
+for (const source of [...json('sources.json').timestampRfcs, ...json('sources.json').joseRfcs]) {
   assert.equal(source.url, `https://www.rfc-editor.org/rfc/${source.id}.txt`);
   assert.match(source.sha256, /^[a-f0-9]{64}$/);
   assert(Number.isSafeInteger(source.bytes) && source.bytes > 0);
@@ -127,6 +127,14 @@ assert.deepEqual([...new Set(boundaryGroups.flat().map(item => item.expected))].
   ['read', ...Object.keys(boundaries.rules)].sort());
 for (const item of boundaryGroups.flat())
   assert(item.document === undefined || Object.hasOwn(boundaries.documents, item.document), item.id);
+const recordBoundaries = json('vectors/record-form-boundaries.json');
+assert.deepEqual([recordBoundaries.issuedByTsa, recordBoundaries.timesAreSynthetic], [false, true]);
+const formGroups = [recordBoundaries.records, recordBoundaries.callers, recordBoundaries.outer, recordBoundaries.later];
+assert.deepEqual(formGroups.map(list => new Set(list.map(item => item.id)).size), [40, 4, 24, 9]);
+for (const rule of Object.keys(recordBoundaries.rules))
+  assert(formGroups.flat().some(item => item.expected === rule), rule);
+for (const [name, place] of Object.entries(recordBoundaries.documents))
+  assert.deepEqual(place, boundaries.documents[name]);
 const inputForm = json('vectors/input-form-rejections.json');
 assert.equal(inputForm.privateKeysPublic, true);
 const inputGroups = Object.values(inputForm).filter(Array.isArray);
@@ -172,6 +180,15 @@ assert.equal(olderProof.privateKeysPublic, true);
 assert.equal(new Set([...olderProof.accepted, ...olderProof.rejected].map(item => item.id)).size, 21);
 for (const item of [...olderProof.accepted, ...olderProof.rejected])
   assert(Object.hasOwn(olderProof.paths, item.path), item.id);
+const smallTrees = json('vectors/log-older-proof-small-trees.json');
+assert.equal(smallTrees.privateKeysPublic, true);
+assert.equal(new Set(smallTrees.cases.map(item => item.id)).size, 15);
+assert.deepEqual([...new Set(smallTrees.cases.map(item => item.expected))].sort(),
+  ['read', ...Object.keys(smallTrees.rules)].sort());
+const artifactForms = json('vectors/log-proof-artifact-forms.json');
+assert.equal(new Set(artifactForms.cases.map(item => item.id)).size, 38);
+assert.deepEqual([...new Set(artifactForms.cases.map(item => item.expected))].sort(),
+  ['verified', ...Object.keys(artifactForms.rules)].sort());
 const keyChange = json('vectors/log-key-change.json');
 assert.equal(keyChange.privateKeysPublic, true);
 assert.equal(new Set(keyChange.cases.map(item => item.id)).size, 17);
@@ -253,6 +270,68 @@ const versionCases = [tokenVersions.cases, tokenVersions.changed, tokenVersions.
 assert.deepEqual(versionCases.map(list => new Set(list.map(item => item.id)).size), [37, 17, 4, 2, 37, 7]);
 for (const rule of Object.keys(tokenVersions.rules))
   assert(versionCases.flat().some(item => item.expected === rule));
+const tokenValues = json('vectors/timestamp-token-values.json');
+assert.deepEqual([tokenValues.issuedByTsa, tokenValues.timesAreSynthetic], [false, true]);
+const valueCases = [tokenValues.cases, tokenValues.changed, tokenValues.chains, tokenValues.rsaTstInfos,
+  tokenValues.rsa, tokenValues.rsaCertificates];
+assert.deepEqual(valueCases.map(list => new Set(list.map(item => item.id)).size), [43, 1, 5, 57, 3, 3]);
+for (const rule of Object.keys(tokenValues.rules))
+  assert(valueCases.flat().some(item => item.expected === rule));
+const rsaValidity = json('vectors/rsa-timestamp-certificate-validity.json');
+assert.deepEqual([rsaValidity.issuedByTsa, rsaValidity.timesAreSynthetic], [false, true]);
+const periodCases = [rsaValidity.cases, rsaValidity.withoutValidationTime, rsaValidity.periods];
+assert.deepEqual(periodCases.map(list => new Set(list.map(item => item.id)).size), [28, 7, 6]);
+for (const rule of Object.keys(rsaValidity.rules))
+  assert(periodCases.flat().some(item => item.expected === rule));
+const ruleOrder = json('vectors/caller-rule-order.json');
+assert.deepEqual([ruleOrder.issuedByTsa, ruleOrder.timesAreSynthetic], [false, true]);
+assert.deepEqual(['firstToken', 'olderCaller', 'jwsSignature', 'logTime', 'storedProofs', 'storedEnd', 'checkpoints',
+  'chains', 'keyEnd'].map(group => new Set(ruleOrder[group].map(item => item.id)).size), [13, 7, 3, 26, 5, 4, 2, 10, 11]);
+const jwsTimed = json('vectors/jws-signature-at-a-validation-time.json');
+assert.deepEqual([jwsTimed.issuedByTsa, jwsTimed.timesAreSynthetic], [false, true]);
+assert.equal(new Set(jwsTimed.cases.map(item => item.id)).size, 49);
+for (const rule of Object.keys(jwsTimed.rules))
+  assert(jwsTimed.cases.some(item => item.expected.jwsSignature === rule));
+const notRead = json('vectors/timestamp-token-not-read.json');
+assert.deepEqual([notRead.issuedByTsa, notRead.timesAreSynthetic], [false, true]);
+assert.deepEqual([notRead.cases, notRead.algorithms].map(list => new Set(list.map(item => item.id)).size), [81, 26]);
+for (const {expected, unread, limit} of [...notRead.cases, ...notRead.algorithms]) {
+  assert.notEqual(expected, 'counts');
+  assert.equal(unread, limit !== undefined);
+}
+const jwsVerified = json('vectors/jws-verification.json');
+assert.deepEqual([jwsVerified.issuedByTsa, jwsVerified.timesAreSynthetic], [false, true]);
+assert.equal(new Set(jwsVerified.cases.map(item => item.id)).size, 80);
+for (const rule of Object.keys(jwsVerified.rules))
+  assert(jwsVerified.cases.some(item => item.expected === rule));
+const besideRsa = json('vectors/jws-signature-beside-the-rsa-token.json');
+assert.deepEqual([besideRsa.issuedByTsa, besideRsa.timesAreSynthetic], [false, true]);
+assert.deepEqual([besideRsa.cases, besideRsa.combinations].map(list => new Set(list.map(item => item.id)).size), [10, 17]);
+for (const {rsaTokenIsValid, expected} of besideRsa.cases) {
+  assert.equal(expected.jwsSignature, 'counts');
+  assert(rsaTokenIsValid || expected.firstToken !== 'counts');
+}
+for (const {count, results} of besideRsa.combinations)
+  assert.equal(Object.values(results).reduce((sum, number) => sum + number, 0), count);
+assert.equal(json('vectors/log-checkpoint-size-digits.json').cases.length, 3);
+const recordContent = json('vectors/operation-record-content.json');
+assert.deepEqual([recordContent.issuedByTsa, recordContent.timesAreSynthetic], [false, true]);
+assert.equal(new Set(recordContent.cases.map(item => item.id)).size, 43);
+for (const rule of Object.keys(recordContent.rules))
+  assert(recordContent.cases.some(item => item.expected.atTheValidationTime === rule));
+const equation = json('vectors/ed25519-signature-equation.json');
+assert.equal(equation.privateScalar, 1);
+assert.deepEqual([equation.cases, equation.checkpoints].map(list => new Set(list.map(item => item.id)).size), [37, 5]);
+// The vector holds parameters. No value in it is as long as a signature.
+assert.doesNotMatch(JSON.stringify([equation.cases, equation.checkpoints]), /[0-9A-Za-z+/=]{65}/);
+const identityKey = json('vectors/ed25519-identity-key.json');
+assert.deepEqual([identityKey.rScalar, identityKey.s, new Set(identityKey.cases.map(item => item.id)).size], [1, 1, 9]);
+assert.doesNotMatch(JSON.stringify(identityKey.cases), /[0-9A-Za-z+/=]{65}/);
+const noRevocation = json('vectors/timestamp-certificate-no-revocation-extension.json');
+assert.deepEqual([noRevocation.issuedByTsa, noRevocation.timesAreSynthetic], [false, true]);
+assert.equal(new Set(noRevocation.cases.map(item => item.id)).size, 6);
+for (const rule of Object.keys(noRevocation.rules))
+  assert(noRevocation.cases.some(item => item.expected === rule));
 for (const {vector, group, id, stated} of [...critical.superseded, ...signedAttributes.superseded,
   ...keyUsage.superseded, ...tokenVersions.superseded, ...usageEncoding.superseded])
   assert.equal(json('vectors/' + vector)[group].find(item => item.id === id).expected, stated);
@@ -288,6 +367,11 @@ for (const item of conditionalArgs.cases) {
   if (item.argsContentSha256 !== null)
     assert.match(item.argsContentSha256, /^[a-f0-9]{64}$/);
 }
+const cborHeads = json('vectors/source-v6-cbor-head-forms.json');
+assert.equal(new Set(cborHeads.cases.map(item => `${item.call} ${item.hex}`)).size, 79);
+assert.equal(new Set(cborHeads.cases.map(item => item.id)).size, 79);
+assert.deepEqual([...new Set(cborHeads.cases.map(item => item.expected))].sort(),
+  ['read', ...Object.keys(cborHeads.rules)].sort());
 const precopy = json('vectors/source-v6-cbor-precopy.json');
 assert.equal(precopy.maxRequestBytes, 1 + 3 * (1 + 3 + precopy.fieldContentBytes) + 2);
 assert.equal(precopy.overLimitBytes, precopy.maxRequestBytes + 1);
@@ -319,6 +403,13 @@ for (const hex of [...keyBoundary.smallOrderPoints, ...keyBoundary.nonCanonicalE
   .concat(keyBoundary.anyInputSignature.identityEncodingsHex))
   assert.match(hex, /^[a-f0-9]{64}$/);
 assert.match(keyBoundary.anyInputSignature.signatureHex, /^[a-f0-9]{128}$/);
+const acceptedKeys = json('vectors/ed25519-public-key-accepted.json');
+assert.equal(new Set(acceptedKeys.keys.map(item => item.publicKeyHex)).size, 7);
+for (const {publicKeyHex, order, expected} of acceptedKeys.keys) {
+  assert.match(publicKeyHex, /^[a-f0-9]{64}$/);
+  assert(Object.hasOwn(acceptedKeys.orders, order));
+  assert.equal(expected, 'read');
+}
 const keyAdmission = json('vectors/ed25519-key-admission.json');
 const operation = json('vectors/operation-evidence.json');
 assert.equal(keyAdmission.rawKey.exactHex,

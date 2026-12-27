@@ -54,6 +54,8 @@ A [synthetic v6 CBOR boundary vector](vectors/source-v6-cbor-boundary.json) conn
 
 A [sign plus optional support CBOR vector](vectors/source-v6-sign-support-cbor.json) keeps those exact signing bytes while adding `support: true` to the request and a decoded support list to one response. A response that omits support leaves capability unknown. A second response connects a sparse CBOR list to the source model's parent/child index rules. Both parent and child COSE algorithm identifiers are limited to Web IDL `long` (signed 32-bit); eight byte cases check each endpoint and its adjacent excluded value on each axis. The decoder accepts only fixed-order inner maps and bounded canonical CBOR. It decodes a support list only when the caller passes the negotiated identifier `previewSign5`; v7 (`previewSign7`) encodes support as available and unavailable lists that are byte-identical to a v6 `[parents, children]` list with the opposite meaning, so any other identifier fails closed.
 
+The [CBOR head vector](vectors/source-v6-cbor-head-forms.json) tests that these maps are read only in their shortest form, with a definite length for each item.
+
 An [optional `args` outer-framing vector](vectors/source-v6-args-framing.json) extracts the exact content and encoded byte-string field of inner request key 7, with or without key 8 (`support:true`), while retaining the existing no-`args` controls. It uses a separate extractor: the signing request decoder still rejects unvalidated `args`. Both pinned WebAuthn proposals cite a [COSE individual draft `-01`](https://www.ietf.org/archive/id/draft-lundberg-cose-two-party-signing-algs-01.txt) that lacks their named `COSE_Sign_Args`; later WG [revision `-01`](https://www.ietf.org/archive/id/draft-ietf-cose-split-signing-algs-01.txt) and [revision `-02`](https://www.ietf.org/archive/id/draft-ietf-cose-split-signing-algs-02.txt) define that structure and serve as comparison sources. Extracted contents stay opaque.
 
 A separate [conditional `args` decision vector](vectors/source-v6-cose-args-conditional.json) models the proposals' error-5 then error-6 order after an externally verified key handle supplies `chosenAlg`. The same raw empty nested map has two stated interpretations: a strict WG `-02` structure decoder would reject its missing required `alg` at error 5; a generic CBOR map decoder could return it for the proposals' missing-`alg` check at error 6. The model records both results. Malformed `ff`, an unequal algorithm, a matching algorithm and omitted `args` are separate controls.
@@ -74,7 +76,7 @@ The [first token renewal vector](vectors/first-token-renewal.json) renews the RS
 
 The [timestamp accuracy vector](vectors/timestamp-accuracy.json) fixes how these tokens are compared with a deadline. The latest time is `genTime` plus the accuracy, exact to one microsecond. A token without an accuracy has no latest time, so it does not keep a signature countable unless the relying party has configured an accuracy for that TSA. The configured value does not replace an accuracy that the token states.
 
-The [certificate validity vector](vectors/timestamp-certificate-validity.json) tests that a token gives a time only from the validity period of its TSA certificate and root. The rule belongs to this component. It checks neither revocation nor whether a certificate has expired since.
+The [certificate validity vector](vectors/timestamp-certificate-validity.json) tests that a token gives a time only from the validity period of its TSA certificate and root. The rule belongs to this component. It checks neither revocation nor whether a certificate has expired since. The [RSA certificate validity vector](vectors/rsa-timestamp-certificate-validity.json) tests the same for the RSA token of the outer snapshot, with copies of the RSA root that have another period.
 
 The [token chain vector](vectors/timestamp-token-chain.json) tests coverage at a validation time. After the certificates of a token end, its coverage counts only if a later ML-DSA-87 token renewed it before that end, and so on up to a token whose certificates are still valid.
 
@@ -84,7 +86,7 @@ The [revoked certificate vector](vectors/timestamp-certificate-revoked.json) add
 
 The [signer certificate vector](vectors/timestamp-signer-certificate.json) tests that an ML-DSA-87 token is read only with the certificate that its signed attributes name. If a TSA key has two certificates, the unsigned one in the token can be exchanged without the key, and the token would then outlast its own certificate or its revocation.
 
-The [certificate form vector](vectors/timestamp-certificate-form.json) tests the form of the two certificates of an ML-DSA-87 timestamp token. The readers here refuse the key identifiers that the certificates of TSAs in use usually have, so they read synthetic tokens only.
+The [certificate form vector](vectors/timestamp-certificate-form.json) tests the form of the two certificates of an ML-DSA-87 timestamp token. The readers here refuse the key identifiers that the certificates of TSAs in use usually have, so they read synthetic tokens only. The [no revocation extension vector](vectors/timestamp-certificate-no-revocation-extension.json) tests that they also refuse the `noRevAvail` extension of RFC 9608.
 
 The [RSA root form vector](vectors/rsa-timestamp-root-form.json) tests the same for an RSA timestamp response, whose stored certificates have these key identifiers. It holds changed copies of the root that the caller configures, such as one with bytes after it or with a key that may not sign certificates.
 
@@ -100,9 +102,11 @@ The [signed attribute vector](vectors/timestamp-signed-attributes.json) tests th
 
 The [token version vector](vectors/timestamp-token-versions.json) tests that a token does not count if one of its three versions is not the one that RFC 5652 or RFC 3161 gives, or if its signed attributes, or the values of one of them, are not whole DER elements in the order of DER.
 
+The [token value vector](vectors/timestamp-token-values.json) tests that a token does not count if the policy, the serial number or the nonce in its `TSTInfo` is not in DER, or if an RSA token names another TSA than the subject of the certificate of its signer.
+
 The [RSA response vector](vectors/rsa-timestamp-response.json) tests what an RSA timestamp response needs before its token counts: a granted status, a token of the stored form, an identifier that names its certificate, and the imprint, nonce and policy of the retained request. It holds only stored responses and changed copies, so it has no validly signed token of another form.
 
-The [covered record form vector](vectors/covered-record-form.json) tests that a covered JSON record can be read in only one way. A record with a repeated member name covers nothing, because JSON parsers differ in which of the two values they keep. The [record reader boundary vector](vectors/record-reader-boundaries.json) adds the limit of 64 levels of nesting, long members and values of another type.
+The [covered record form vector](vectors/covered-record-form.json) tests that a covered JSON record can be read in only one way. A record with a repeated member name covers nothing, because JSON parsers differ in which of the two values they keep. The [record reader boundary vector](vectors/record-reader-boundaries.json) adds the limit of 64 levels of nesting, long members and values of another type. The [record form boundary vector](vectors/record-form-boundaries.json) adds whitespace, digits and empty values that some parsers accept, for covered, outer and later records. A record with an empty list of checkpoints can be read but proves no time. The [artifact form vector](vectors/log-proof-artifact-forms.json) does this for a stored log proof, with base64 in another alphabet or with line breaks, `0x` before a hash and characters around the JSON.
 
 The [timestamp token form vector](vectors/timestamp-token-form.json) holds validly signed tokens that the test reader refuses for their form, such as a `genTime` on February 30, a repeated accuracy field, bytes after the signed content and a repeated signed attribute. The reader reads the tokens of this package only and is not a general RFC 3161 verifier.
 
@@ -118,7 +122,7 @@ The [equal-size checkpoint vector](vectors/log-equal-size-checkpoint.json) check
 
 The [larger log vector](vectors/log-larger-tree.json) verifies entries in logs with more than 255 entries. The proof still holds only the level-zero tile and the bundle that hold the entry, and the inclusion path connects both the entry and that tile with the signed root. The cases cover full and partial tiles, a log of 65537 entries, and an index above 2^32.
 
-The [older proof vector](vectors/log-older-proof.json) checks a stored proof when the verifier has since accepted a newer checkpoint of the log. `verifySyntheticOlderLogProof` takes the stored proof unchanged and one consistency path from its checkpoint to the accepted one. The path also rejects a proof from another tree that the same log has signed. Acceptance does not update the accepted checkpoint.
+The [older proof vector](vectors/log-older-proof.json) checks a stored proof when the verifier has since accepted a newer checkpoint of the log. `verifySyntheticOlderLogProof` takes the stored proof unchanged and one consistency path from its checkpoint to the accepted one. The path also rejects a proof from another tree that the same log has signed. Acceptance does not update the accepted checkpoint. The [small tree vector](vectors/log-older-proof-small-trees.json) adds trees of five to ten entries, checkpoints of the same time or size, and nodes in another form.
 
 The [log key change vector](vectors/log-key-change.json) covers a log that changes from one ML-DSA-87 key to another. `verifySyntheticLogKeyChange` verifies up to one checkpoint with the old key and from it with the new key, and refuses if the old key signed a smaller tree later than the new key signed a larger one. Each step alone accepts such times.
 
@@ -126,9 +130,21 @@ The [log time vector](vectors/log-time-coverage.json) shows when the time of an 
 
 The [log key end vector](vectors/log-time-after-key-end.json) adds a validation time and an end of trust in the log key, which the relying party configures. After that end the time of a checkpoint counts only if an ML-DSA-87 timestamp token covered the whole checkpoint and the log key before it. A later and larger checkpoint does not suffice, because it does not fix the time of a smaller one.
 
+The [JWS signature vector](vectors/jws-signature-at-a-validation-time.json) shows whether the Ed25519 signature of the compact JWS in the outer snapshot counts at a validation time. It needs an ML-DSA-87 timestamp token from before its own deadline, over the snapshot and the public key of the JWS, and later renewals of that token. Each case also gives the result of the RSA token in the snapshot, because the same evidence can keep one of the two and not the other.
+
+The [JWS verification vector](vectors/jws-verification.json) shows that the caller verifies that signature first, under a public key that it holds. A token shows that bytes existed, not that a signature in them is valid. A JWS that this reader does not read has another result than one whose signature does not verify, and neither counts. The [JWS beside RSA token vector](vectors/jws-signature-beside-the-rsa-token.json) shows that the JWS signature can count beside an RSA token that is not valid, so its result says nothing about that token. It also states the results for many combinations of evidence in which several rules fail.
+
+The [token limit vector](vectors/timestamp-token-not-read.json) shows which refused timestamp tokens have a form that a standard allows and the test reader does not read. The result is the same as for a false token, and a second output, `unread`, tells them apart where the reader can. It never makes a signature count.
+
+The [operation record vector](vectors/operation-record-content.json) shows what a covered operation record must hold: the listed signature, the public key under which it was verified and the signed content. A valid token over a record with another key or content covers nothing. Each case has a result of the caller without a validation time and one of the caller with it.
+
+The [caller rule order vector](vectors/caller-rule-order.json) tests which reason the example callers give if two of their rules fail. Every rule between the two holds, so the result shows which of them comes first.
+
 The [stored record proof vector](vectors/log-record-older.json) continues such a proof after the verifier has accepted a larger checkpoint, or after the log has changed its ML-DSA-87 key. Each time counts only for the key that signed it: a relying party that no longer lists the replaced key loses the coverage by its checkpoints. `verifySyntheticOlderRecordLogProof` and `verifySyntheticRecordLogKeyChange` verify the proofs.
 
-The [Ed25519 public-key boundary vector](vectors/ed25519-public-key-boundary.json) covers the key used by each signature check. OpenSSL imports small-order, non-canonical and off-curve encodings. OpenSSL 3.5.5 also accepts one fixed signature over any input under an identity key, while OpenSSL 3.5.9 rejects small-order keys during verification. The operation evidence and log trust policy reject those keys before verifying a signature on either runtime, while the fixture keys and freshly generated keys pass.
+The [Ed25519 public-key boundary vector](vectors/ed25519-public-key-boundary.json) covers the key used by each signature check. OpenSSL imports small-order, non-canonical and off-curve encodings. Node.js 24.15.0 also accepts one fixed signature over any input under an identity key, while Node.js 24.22.3 refuses a key or an `R` of small order after OpenSSL has accepted the signature. The operation evidence and log trust policy reject those keys before verifying a signature on either runtime, while the fixture keys and freshly generated keys pass. The [accepted key vector](vectors/ed25519-public-key-accepted.json) adds seven keys that a simplified check can refuse, five of them of mixed order.
+
+The [signature equation vector](vectors/ed25519-signature-equation.json) covers the signature itself. A signature is valid by the equation of RFC 8032 without the cofactor, and its `R` must not have small order, so the result does not depend on whether Node.js has that check. The vector holds parameters and no signature; `tools/build-ed25519-signature-equation-vectors.mjs` rebuilds the same bytes. The [identity key vector](vectors/ed25519-identity-key.json) adds a signature that meets this rule for every message, so only the check of the key can refuse it.
 
 The [Ed25519 admission vector](vectors/ed25519-key-admission.json) fixes 31-, 32- and 33-byte public-key inputs, adjacent synthetic COSE_Key hex lengths, and 63-, 64- and 65-byte signatures. Native key length admission precedes a private snapshot; the fixed COSE_Key shape and signature length are checked before their respective hex decodes. A growing view retains its admitted 32-byte key. A malformed signature hex still raises a type error; a well-formed signature of the wrong length yields a false mathematical verdict while policy findings remain independent. The original direct signature result remains valid.
 
@@ -137,7 +153,7 @@ Run with Node.js 24.15 or later and OpenSSL 3.x on `PATH`:
     npm run check
     npm test
 
-With Python 3, a second reader compares its results with thirty-three of the vectors by the text of the draft:
+With Python 3, a second reader compares its results with fifty-three of the vectors by the text of the draft:
 
     python3 tools/second-reader/compare.py
 

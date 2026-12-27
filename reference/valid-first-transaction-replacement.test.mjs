@@ -36,11 +36,11 @@ function verifyResponse(data, request, response, mode, epoch) {
       ['-data', dataPath];
     const result = spawnSync('openssl', ['ts', '-verify', ...input,
       '-in', responsePath, '-CAfile', rootPath, '-attime', String(epoch)],
-    {encoding: 'utf8', timeout: 15_000});
+    {encoding: 'utf8', timeout: 120_000});
     if (result.error) throw result.error;
     return result.status;
   } finally {
-    rmSync(directory, {recursive: true, force: true});
+    rmSync(directory, {recursive: true, force: true, maxRetries: 10});
   }
 }
 

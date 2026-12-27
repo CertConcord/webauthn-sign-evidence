@@ -21,7 +21,7 @@ function inDirectory(use) {
   try {
     return use(directory);
   } finally {
-    rmSync(directory, {recursive: true, force: true});
+    rmSync(directory, {recursive: true, force: true, maxRetries: 10});
   }
 }
 
@@ -63,7 +63,7 @@ test('OpenSSL also accepts each RSA response that counts', () => {
       writeFileSync(root, new X509Certificate(given.root).toString());
       const result = spawnSync('openssl', ['ts', '-verify', '-in', response, '-queryfile', request,
         '-CAfile', root, '-attime', String(testVerificationEpochSeconds)],
-      {encoding: 'utf8', timeout: 15_000});
+      {encoding: 'utf8', timeout: 120_000});
       if (result.error) throw result.error;
       assert.equal(result.status, 0, item.id + ' ' + result.stderr);
     }
@@ -75,7 +75,7 @@ test('the builder gives the same vector again', () => {
     const copy = join(directory, 'vector.json');
     const builder = fileURLToPath(
       new URL('../tools/build-rsa-timestamp-response-vectors.mjs', import.meta.url));
-    const result = spawnSync(process.execPath, [builder, copy], {encoding: 'utf8', timeout: 15_000});
+    const result = spawnSync(process.execPath, [builder, copy], {encoding: 'utf8', timeout: 120_000});
     assert.equal(result.status, 0, result.stderr);
     // A failed deepEqual would compute the difference of the whole files.
     assert(readFileSync(copy).equals(readFileSync(path)), 'other bytes');

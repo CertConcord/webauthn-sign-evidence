@@ -11,6 +11,7 @@ import {restoreSyntheticLogProofArtifact, syntheticJwsLogEntry, syntheticRecordL
 const read = name => readFileSync(new URL('../vectors/' + name, import.meta.url));
 const load = name => JSON.parse(read(name));
 const vector = load('log-time-coverage.json');
+const ruleOrder = load('caller-rule-order.json');
 const recordForm = load('covered-record-form.json');
 const operation = read('operation-evidence.json');
 const jws = load('optional-jws.json');
@@ -39,18 +40,20 @@ const signatures = {
 function coveredBytes(name) {
   if (name === 'operation') return operation;
   if (name === 'jws') return Buffer.from(jws.compactAscii, 'ascii');
-  return base64(vector.covered[name].bytesBase64);
+  return base64((vector.covered[name] ?? ruleOrder.covered[name]).bytesBase64);
 }
 
 // The proof of a case with the log policy that verifies it.
-function input(name, verificationTime = vector.verificationTime) {
+// previousCheckpoint names another one in log-proof.json for the Ed25519 log.
+function input(name, verificationTime = vector.verificationTime, previousCheckpoint) {
   if (name === 'log-proof.json') return {covered: 'jws',
     proof: restoreSyntheticLogProofArtifact(base64(load(name).proofArtifactBase64)),
     policy: {signatureScheme: 'ed25519-external', origin: external.origin,
       keyName: external.keyName, keyIdHex: external.keyIdHex,
       publicKeyRawHex: external.publicKeyRawHex,
-      previousCheckpointNoteBytes: base64(external.previousCheckpointBase64)}};
-  const item = vector.proofs[name];
+      previousCheckpointNoteBytes: base64(previousCheckpoint ? load(name)[previousCheckpoint] :
+        external.previousCheckpointBase64)}};
+  const item = vector.proofs[name] ?? ruleOrder.proofs[name];
   return {covered: item.covered,
     proof: {entryIndex: item.entryIndex, checkpointNoteBytes: base64(item.checkpointNoteBase64),
       entryBundleBytes: base64(item.entryBundleBase64),
@@ -92,8 +95,8 @@ const verifierOf = covered =>
 // Example caller. timeSource is its own configuration for one log key. It has accepted the
 // clock of that log, and it alone can know whether the operator is independent. The caller
 // reports to checked, if given, the key, note and time that decided.
-function coverage(proofName, timeSource, verificationTime, checked) {
-  const {covered, proof, policy} = input(proofName, verificationTime);
+function coverage(proofName, timeSource, verificationTime, checked, previousCheckpoint) {
+  const {covered, proof, policy} = input(proofName, verificationTime, previousCheckpoint);
   if (timeSource === null || timeSource.publicKeyRawHex !== policy.publicKeyRawHex)
     return 'not-a-time-source';
   if (timeSource.operatorIndependent !== true) return 'operator-not-independent';
@@ -129,7 +132,8 @@ function coverageAt(proofName, timeSource, validationTime, evidence) {
 }
 
 test('after the end of trust in a log key a time counts only under an earlier token', async context => {
-  for (const {id, proof, timeSource, validationTime, evidence, expected, chainRule} of keyEnd.cases)
+  for (const {id, proof, timeSource, validationTime, evidence, expected, chainRule}
+    of [...keyEnd.cases, ...ruleOrder.keyEnd])
     await context.test(id, () => assert.deepEqual(
       coverageAt(proof, configured(timeSource), validationTime, evidenceBytes(evidence)),
       [expected, ...(chainRule ? [chainRule] : [])]));
@@ -139,6 +143,21 @@ test('each case gives the recorded decision', async context => {
   for (const {id, proof, timeSource, expected} of vector.cases)
     await context.test(id, () =>
       assert.equal(coverage(proof, configured(timeSource)), expected));
+});
+
+test('the first condition that fails gives the result of a log time', async context => {
+  for (const {id, proof, timeSource, verificationTime, previousCheckpoint, expected} of ruleOrder.logTime)
+    await context.test(id, () => assert.equal(coverage(proof, configured(timeSource), verificationTime,
+      undefined, previousCheckpoint), expected));
+});
+
+test('a record with another key or another signed content has the other two values', () => {
+  const [record, signed, own] = [coveredBytes('anotherKey'), coveredBytes('anotherContent'), operation]
+    .map(readOperationRecord);
+  assert.deepEqual([record.signature, record.content], [own.signature, own.content]);
+  assert.equal(record.publicKey.equals(own.publicKey), false);
+  assert.deepEqual([signed.signature, signed.publicKey], [own.signature, own.publicKey]);
+  assert.equal(signed.content.equals(own.content), false);
 });
 
 test('the proofs differ only as their names say', () => {
