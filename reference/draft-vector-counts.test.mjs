@@ -29,6 +29,7 @@ function stated(source, phrase) {
 }
 
 const count = (list, wanted) => list.filter(wanted).length;
+const changed = list => count(list, ({changes}) => changes.length > 0);
 const is = value => ({expected}) => expected === value;
 const accepted = ({expected}) => expected.result === 'accept';
 const now = (name, group) => present(`${name}.json`, group, vectorOf(name)[group]);
@@ -126,6 +127,44 @@ holds('record-reader-boundaries', '# changed copies of stored records', size('re
     cases.length - counts);
 }
 {
+  const {cases} = vectorOf('timestamp-token-chain-of-three');
+  const stating = cases.filter(({revocations}) => revocations);
+  const time = count(cases, ({expected}) => ['earlier-than-the-renewed-token', 'outside-its-certificates'].includes(expected));
+  holds('timestamp-token-chain-of-three', '# cases, # of which count. In one there is no fault, # have one wrong link, '
+    + '# have one token with a wrong time, and in # the caller states revoked certificates',
+  cases.length, count(cases, is('counts')), cases.length - stating.length - time - 1, time, stating.length);
+}
+{
+  const name = 'caller-rule-pairs', {cases, runs, parts} = vectorOf(name);
+  holds(name, '# cases and # runs for the callers', cases.length, runs.length);
+  add(name, 'all combinations of # chains, # sets of roots, # validation times and # lists of facts',
+    ...['chains', 'roots', 'times', 'facts'].map(part => parts[part].length));
+  const without = runs.filter(({record}) => record === undefined).map(run => run.count);
+  add(name, 'without evidence and the # combinations of the times and facts', without[0]);
+  assert(without.every(number => number === parts.times.length * parts.facts.length && number === without[0]));
+  const runsOf = caller => count(runs, run => run.caller === caller && run.record === 'operation');
+  add(name, 'There are # runs with each record for the RSA token', runsOf('rsaToken'));
+  add(name, 'and # for the log checkpoints, one for each signature', runsOf('checkpointSignature'));
+  add(name, 'In # cases of the log checkpoints the facts also have a wrong form', count(cases, ({caller, revocations, expected}) =>
+    caller === 'checkpointSignature' && revocations?.length === 1 && !('certificate' in revocations[0]) && expected !== 'revocation-form'));
+  add(name, 'The runs have # results, # of which are `counts`', runs.reduce((sum, run) => sum + run.count, 0),
+    runs.reduce((sum, {results}) => sum + (results.counts ?? 0), 0));
+}
+{
+  const name = 'log-key-end-rule-pairs', {cases, runs, parts} = vectorOf(name);
+  const wrongForm = cases.filter(({revocations}) => revocations?.length === 1 && !('certificate' in revocations[0]));
+  holds(name, '# cases and # runs for the same caller', cases.length, runs.length);
+  add(name, 'A run is one of # logs with one of # records and each combination of # chains, # sets of roots, # times and # lists of facts',
+    Object.keys(parts.logs).length, new Set(runs.flatMap(({record}) => record ?? [])).size,
+    ...['chains', 'roots', 'times', 'facts'].map(part => parts[part].length));
+  assert(runs.every(({record, count: number}) => record !== undefined || number === parts.times.length));
+  add(name, 'or one log without evidence at the # times', parts.times.length);
+  add(name, 'Of the # results of the runs, # are `counts`', runs.reduce((sum, run) => sum + run.count, 0),
+    runs.reduce((sum, {results}) => sum + (results.counts ?? 0), 0));
+  add(name, 'Facts of a wrong form are in # cases, # of which count or stop at the missing validation time',
+    wrongForm.length, count(wrongForm, ({expected}) => ['counts', 'no-validation-time'].includes(expected)));
+}
+{
   const {chains, firstToken, checkpoints} = vectorOf('timestamp-certificate-revoked');
   holds('timestamp-certificate-revoked', '# chains over the operation record, # of which count and # of which '
     + 'have facts of a wrong form. It also has # cases of the RSA token, # of which count, and # of the two checkpoint signatures',
@@ -168,19 +207,29 @@ holds('record-reader-boundaries', '# changed copies of stored records', size('re
 {
   const name = 'timestamp-certificate-form', {roots, tokens, cases} = vectorOf(name);
   const read = count(now(name, 'roots'), is('read'));
-  holds(name, '# changed copies of the test root, # of which the readers accept for the same token. '
-    + 'The vector states an earlier result for # more', roots.length, read,
+  holds(name, 'the test root and # changed copies of it. The readers accept # of these # for the same token. '
+    + 'The vector states an earlier result for # more', changed(roots), read, roots.length,
   count(roots, is('read')) - read);
+  assert.equal(roots.length - changed(roots), 1);
   add(name, 'It also holds # tokens over the operation record and # cases, # of which are read',
     Object.keys(tokens).length, cases.length, count(now(name, 'cases'), is('read')));
 }
 {
   const {pairs, responses} = vectorOf('rsa-timestamp-root-form'), roots = now('rsa-timestamp-root-form', 'roots');
-  holds('rsa-timestamp-root-form', '# changed copies of the stored RSA root, # of which the readers accept',
-    roots.length, count(roots, is('read')));
+  holds('rsa-timestamp-root-form', 'the stored RSA root and # changed copies of it. The readers accept # of these #',
+    changed(roots), count(roots, is('read')), roots.length);
+  assert.equal(roots.length - changed(roots), 1);
   add('rsa-timestamp-root-form', 'It also holds # changed copies of that response, all refused', responses.length);
   add('rsa-timestamp-root-form', 'so # pairs of changed certificates compare only the identifiers', pairs.length);
   assert.equal(count(responses, is('read')), 0);
+}
+{
+  const name = 'rsa-timestamp-key-exponent', {roots, signers, responses} = vectorOf(name);
+  holds(name, 'the stored root and # changed copies of it, and the stored certificate of the signer and # changed copies '
+    + 'of that. # of the # have the form in each group', changed(roots), changed(signers), count(roots, is('read')), roots.length);
+  assert.deepEqual([signers.length, count(signers, is('read'))], [roots.length, count(roots, is('read'))]);
+  for (const list of [roots, signers]) assert.equal(list.length - changed(list), 1);
+  add(name, 'It also holds # whole responses', responses.length);
 }
 {
   const {cases, chains} = vectorOf('timestamp-signer-certificate'), read = count(cases, is('read'));
@@ -486,8 +535,8 @@ test('the draft and the README state the counts of the second reader', () => {
     ['covered record form', 'covered-record-form'], ['record reader boundary', 'record-reader-boundaries'],
     ['record form boundary', 'record-form-boundaries'], ['small tree', 'log-older-proof-small-trees'],
     ['artifact form', 'log-proof-artifact-forms'], ['CBOR head', 'source-v6-cbor-head-forms'],
-    ['token chain', 'timestamp-token-chain'], ['support list length', 'support-list-length'], ['log key end', 'log-time-after-key-end'],
-    ['caller rule order', 'caller-rule-order'], ['JWS signature', 'jws-signature-at-a-validation-time'],
+    ['token chain', 'timestamp-token-chain'], ['chain of three', 'timestamp-token-chain-of-three'], ['support list length', 'support-list-length'], ['log key end', 'log-time-after-key-end'], ['log key end pair', 'log-key-end-rule-pairs'],
+    ['caller rule order', 'caller-rule-order'], ['caller rule pair', 'caller-rule-pairs'], ['JWS signature', 'jws-signature-at-a-validation-time'],
     ['JWS verification', 'jws-verification'], ['JWS beside RSA token', 'jws-signature-beside-the-rsa-token'],
     ['checkpoint size', 'log-checkpoint-size-digits'], ['operation record', 'operation-record-content'],
     ['signature equation', 'ed25519-signature-equation'], ['accepted key', 'ed25519-public-key-accepted'],
@@ -497,7 +546,7 @@ test('the draft and the README state the counts of the second reader', () => {
     ['no revocation extension', 'timestamp-certificate-no-revocation-extension'],
     ['revoked certificate', 'timestamp-certificate-revoked'], ['signer certificate', 'timestamp-signer-certificate'],
     ['certificate purpose', 'timestamp-certificate-purpose'], ['certificate form', 'timestamp-certificate-form'],
-    ['RSA root form', 'rsa-timestamp-root-form'], ['critical extension', 'timestamp-certificate-critical-extension'],
+    ['RSA root form', 'rsa-timestamp-root-form'], ['RSA key exponent', 'rsa-timestamp-key-exponent'], ['critical extension', 'timestamp-certificate-critical-extension'],
     ['key usage', 'timestamp-certificate-key-usage'], ['key usage encoding', 'timestamp-key-usage-encoding'],
     ['token version', 'timestamp-token-versions'], ['token value', 'timestamp-token-values'],
     ['signed attribute', 'timestamp-signed-attributes'],

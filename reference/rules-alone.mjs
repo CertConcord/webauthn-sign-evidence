@@ -1,0 +1,68 @@
+// Shared by the tests that evaluate each rule of a caller on its own; no reference module imports it.
+// It uses the functions that read tokens and records, and not the decision on a chain.
+import {readTokenRenewalRecord} from './covered-record.mjs';
+import {checkFixedToken, latestTime, withinValidity} from './fixed-timestamp-token.mjs';
+import {revocationsAt} from './token-chain.mjs';
+
+export const micros = text => BigInt(Date.parse(text)) * 1000n;
+export const attempt = read => {
+  try {
+    return read();
+  } catch {
+    return undefined;
+  }
+};
+export const spki = certificate => certificate.publicKey.export({type: 'spki', format: 'der'}).toString('hex');
+
+// What the reading functions of the reference give for the evidence. A renewal record that they do
+// not read is undefined, and so is the root that it would name. A token that they refuse is null,
+// and one whose root is not known is undefined.
+export function readChain({record, chain, lastRoot}) {
+  const renewals = chain.slice(1).map(link => attempt(() => readTokenRenewalRecord(link.record)));
+  const roots = [...renewals.map(renewal => renewal?.root), lastRoot];
+  return {renewals, roots, tokens: chain.map((link, index) => {
+    if (roots[index] === undefined) return undefined;
+    const time = attempt(() => checkFixedToken(link.token, index === 0 ? record : link.record, roots[index])) ?? null;
+    return time && {genTime: time.genTimeMicros, latest: latestTime(time), within: withinValidity(time),
+      end: time.validity.map(({notAfter}) => notAfter).reduce((a, b) => a < b ? a : b),
+      certificate: time.signer.raw.toString('hex'), key: spki(time.signer)};
+  })};
+}
+
+// The facts that apply at the validation time, or undefined if one has a wrong form.
+export const factsAt = (validationTime, revocations) =>
+  attempt(() => revocationsAt(validationTime, revocations))?.map(fact => ({limit: micros(fact.limit),
+    plain: fact.keepsEarlierTokens, certificate: fact.certificate.raw.toString('hex'), key: spki(fact.certificate)}));
+
+// The rules for a chain in the order of the draft, each with whether it holds. The form of the facts is
+// not among them, because its place depends on the caller. A rule that needs what is not known is undefined.
+export function chainRules({renewals, roots, tokens}, {chain, trusted}, validationTime, facts, deadline) {
+  const at = micros(validationTime), last = tokens.at(-1);
+  const given = (values, rule) => values.some(value => value === undefined || value === null) ? undefined : rule(...values);
+  return [
+    ['no-token', chain.length > 0],
+    ['renewal-record', !renewals.includes(undefined)],
+    ['token-not-covered', !renewals.some((renewal, index) => renewal && !renewal.token.equals(chain[index].token))],
+    ['root-not-trusted', !roots.some(root => root && !trusted.some(anchor => anchor.equals(root)))],
+    ...tokens.flatMap((token, index) => {
+      const before = tokens[index - 1];
+      return [
+        ['token-not-verified', token !== null],
+        ['outside-its-certificates', given([token], ({within}) => within)],
+        ...(index === 0 ? [['after-the-deadline', given([token], ({latest}) => latest < deadline)]] : [
+          ['renewed-too-late', given([token, before], ({latest}, {end}) => latest < end)],
+          ['earlier-than-the-renewed-token', given([token, before], ({latest}, {genTime}) => latest >= genTime)]]),
+      ];
+    }),
+    ['before-the-last-token', given([last], ({genTime}) => at >= genTime)],
+    ['certificates-ended', given([last], ({end}) => at <= end)],
+    ...tokens.flatMap((token, index) => [
+      ['token-after-revocation', given([token, facts], () => facts.every(({plain, certificate, limit}) =>
+        !plain || certificate !== token.certificate || token.latest < limit))],
+      ['not-renewed-before-revocation', given([token, facts, index + 1 < tokens.length ? tokens[index + 1] : 'none'],
+        (_, list, next) => list.every(({plain, key, limit}) => plain || key !== token.key || next?.latest < limit))],
+    ]),
+  ];
+}
+
+export const failing = rules => rules.filter(([, holds]) => holds === false).map(([name]) => name);

@@ -2,77 +2,25 @@ import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
 import {readFileSync} from 'node:fs';
 import test from 'node:test';
-import {readTokenRenewalRecord} from './covered-record.mjs';
 import {combinationsOf, holder, recordsOf} from './evidence-combinations.mjs';
-import {checkFixedToken, latestTime, withinValidity} from './fixed-timestamp-token.mjs';
 import {jwsSignatureAt, renewalContents} from './jws-signature.mjs';
-import {revocationsAt} from './token-chain.mjs';
+import {chainRules, factsAt, failing, micros, readChain} from './rules-alone.mjs';
 
 const vector = JSON.parse(readFileSync(
   new URL('../vectors/jws-signature-beside-the-rsa-token.json', import.meta.url), 'utf8'));
-const micros = text => BigInt(Date.parse(text)) * 1000n;
-const attempt = read => {
-  try {
-    return read();
-  } catch {
-    return undefined;
-  }
-};
-const spki = certificate => certificate.publicKey.export({type: 'spki', format: 'der'}).toString('hex');
-
-// What the reading functions of the reference give for the evidence. A renewal record that they do
-// not read is undefined, and so is the root that it would name. A token that they refuse is null,
-// and one whose root is not known is undefined.
-function read({record, chain, lastRoot}) {
-  const renewals = chain.slice(1).map(link => attempt(() => readTokenRenewalRecord(link.record)));
-  const roots = [...renewals.map(renewal => renewal?.root), lastRoot];
-  return {held: renewalContents(record, holder.snapshot), renewals, roots,
-    tokens: chain.map((link, index) => {
-      if (roots[index] === undefined) return undefined;
-      const time = attempt(() => checkFixedToken(link.token, index === 0 ? record : link.record, roots[index])) ?? null;
-      return time && {genTime: time.genTimeMicros, latest: latestTime(time), within: withinValidity(time),
-        end: time.validity.map(({notAfter}) => notAfter).reduce((a, b) => a < b ? a : b),
-        certificate: time.signer.raw.toString('hex'), key: spki(time.signer)};
-    })};
-}
+const read = evidence => ({held: renewalContents(evidence.record, holder.snapshot), ...readChain(evidence)});
 
 // Every rule of the caller after the verification of the JWS, in the order of the draft, each
 // evaluated on its own. Returns the names of those that fail; the first is the result. A rule that
 // needs what is not known is undefined and not among them.
-function rulesThatFail({held, renewals, roots, tokens}, {evidence, validationTime, revocations, deadline}) {
-  const {chain, trusted} = evidence;
-  const at = micros(validationTime), last = tokens.at(-1);
-  const given = (values, rule) => values.some(value => value === undefined || value === null) ? undefined : rule(...values);
-  const facts = attempt(() => revocationsAt(validationTime, revocations))?.map(fact => ({limit: micros(fact.limit),
-    plain: fact.keepsEarlierTokens, certificate: fact.certificate.raw.toString('hex'), key: spki(fact.certificate)}));
-  const rules = [
+function rulesThatFail({held, ...chain}, {evidence, validationTime, revocations, deadline}) {
+  const facts = factsAt(validationTime, revocations);
+  return failing([
     ['snapshot-not-covered', held.snapshot?.equals(holder.snapshot) === true],
     ['jws-key-not-covered', held.jwsKey?.equals(holder.jwsKey) === true],
     ['revocation-form', facts !== undefined],
-    ['no-token', chain.length > 0],
-    ['renewal-record', !renewals.includes(undefined)],
-    ['token-not-covered', !renewals.some((renewal, index) => renewal && !renewal.token.equals(chain[index].token))],
-    ['root-not-trusted', !roots.some(root => root && !trusted.some(anchor => anchor.equals(root)))],
-    ...tokens.flatMap((token, index) => {
-      const before = tokens[index - 1];
-      return [
-        ['token-not-verified', token !== null],
-        ['outside-its-certificates', given([token], ({within}) => within)],
-        ...(index === 0 ? [['after-the-deadline', given([token], ({latest}) => latest < micros(deadline))]] : [
-          ['renewed-too-late', given([token, before], ({latest}, {end}) => latest < end)],
-          ['earlier-than-the-renewed-token', given([token, before], ({latest}, {genTime}) => latest >= genTime)]]),
-      ];
-    }),
-    ['before-the-last-token', given([last], ({genTime}) => at >= genTime)],
-    ['certificates-ended', given([last], ({end}) => at <= end)],
-    ...tokens.flatMap((token, index) => [
-      ['token-after-revocation', given([token, facts], () => facts.every(({plain, certificate, limit}) =>
-        !plain || certificate !== token.certificate || token.latest < limit))],
-      ['not-renewed-before-revocation', given([token, facts, index + 1 < tokens.length ? tokens[index + 1] : 'none'],
-        (_, list, next) => list.every(({plain, key, limit}) => plain || key !== token.key || next?.latest < limit))],
-    ]),
-  ];
-  return rules.filter(([, holds]) => holds === false).map(([name]) => name);
+    ...chainRules(chain, evidence, validationTime, facts, micros(deadline)),
+  ]);
 }
 
 const together = new Set();

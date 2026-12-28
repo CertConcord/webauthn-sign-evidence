@@ -2,6 +2,36 @@
 
 What changed for consumers of this component, by public snapshot, newest first.
 
+## Draft 01 snapshot: the exponent of an RSA key
+
+- The readers of the RSA timestamp responses now refuse a certificate whose RSA exponent is even, below 3 or not below the modulus. Before, they accepted every positive exponent. Under the exponent 1 anyone can compute a signature that verifies, so a caller that trusted a root with this exponent could be given a forged response. The size of the modulus still has no lower limit.
+- `vectors/rsa-timestamp-key-exponent.json` is new: 22 cases, one of them such a forged response, made without a private key.
+- No result of an earlier vector changes. Three cases of `vectors/rsa-timestamp-root-form.json` now fail at an earlier condition, and `superseded.json` lists them with `condition` in place of `expected`. A reader of that index must use the members that an entry has.
+- The second reader now compares 3434 cases of fifty-seven vectors.
+
+## Draft 01 snapshot: revoked certificates after the end of a log key
+
+- `vectors/log-key-end-rule-pairs.json` is new. It has the results of the caller for a log key that has ended for 56220 combinations of a log, evidence, a validation time and facts about revoked certificates, and 46 single cases. Every two rules of this caller that can fail together now do so in a test. Before, one test gave this caller a fact, and no vector did.
+- The draft said that nothing counts if the facts have a wrong form. It now says that no token counts. Until the end of trust in a log key, and without a configured end, the caller uses no token and reads no facts, so the time of a checkpoint counts whatever the facts are. The reference did this already.
+- The draft now says where this caller checks the form of the facts, and that the result is `token-chain` followed by `revocation-form`. The second reader ignored facts for this caller and now reads them.
+- No rule of the reference and no result of an earlier vector changes.
+- The second reader now compares 3412 cases of fifty-six vectors.
+
+## Draft 01 snapshot: pairs of rules of the other callers
+
+- `vectors/caller-rule-pairs.json` is new. It has the results of the callers for the RSA token, the operation signature and the two checkpoint signatures for 50700 combinations of evidence, and 60 single cases. Every two rules of a caller that can fail together now do so in a test. Before, only the caller for the JWS signature had such a test.
+- The draft now says that the caller for a checkpoint signature checks the form of the facts about revoked certificates after the record, the log key and the checkpoint. The reference did this already. The second reader checked the form first and now follows the draft.
+- No rule of the reference and no result of an earlier vector changes.
+- The second reader now compares 3306 cases of fifty-five vectors.
+
+## Draft 01 snapshot: chains of three timestamp tokens
+
+- `vectors/timestamp-token-chain-of-three.json` is new: 19 cases. No earlier case failed if a caller compared only the first renewal record, or only the last, with the token before it. Such a caller lets a chain count although one of its tokens renews another token.
+- Four of the cases test the time of a token in the middle or at the end of the chain. A caller that checks the order of the tokens at one link only, or not the certificates of a middle token, passed all earlier cases. So did one that refuses a good chain because its last token, and not only the next one, is later than a revocation.
+- The draft now says that the two rules for revoked certificates go from token to token, so that the earlier token decides if two fail different rules. Both readers already did this.
+- No rule and no result of an earlier vector changes.
+- The second reader now compares 3216 cases of fifty-four vectors.
+
 ## Draft 01 snapshot: the JWS signature beside the RSA token
 
 - `vectors/jws-signature-beside-the-rsa-token.json` is new: ten cases in which the JWS signature counts. In six of them the RSA response beside it is a changed copy that is not valid, so a JWS signature that counts says nothing about the RSA token. Three cases show that the end of the TSA certificate is no deadline for the JWS signature.

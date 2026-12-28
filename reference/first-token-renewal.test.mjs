@@ -7,8 +7,8 @@ import {checkFixedToken, elements, isBefore, latestTime, withinValidity}
 import {jwsSignatureAt, renewalContents} from './jws-signature.mjs';
 import {freezeSyntheticOuterEvidence, restoreSyntheticOuterEvidence} from './outer-evidence.mjs';
 import {readRsaResponse} from './rsa-timestamp-response.mjs';
-import {chainInput, isAfterRevocation, renewalLimits, revocationInput, revocationsAt, tokenChain}
-  from './token-chain.mjs';
+import {earliest, firstTokenAt, needsNoRenewal, readFirst, rsaRoot, rsaRootOf, snapshot} from './timed-callers.mjs';
+import {chainInput, revocationInput} from './token-chain.mjs';
 
 const load = name => JSON.parse(readFileSync(new URL('../vectors/' + name, import.meta.url), 'utf8'));
 const vector = load('first-token-renewal.json');
@@ -27,18 +27,10 @@ const jwsVector = load('optional-jws.json');
 const base64 = value => Buffer.from(value, 'base64');
 const digest = (algorithm, value) => createHash(algorithm).update(value).digest('hex');
 const anchor = base64(vector.trustAnchorDerBase64);
-const rsaRoot = new X509Certificate(responses.testRootPem);
 const jwsKey = Buffer.from(jwsVector.publicKeySpkiDerHex, 'hex');
-const snapshot = base64(later.frozenOuterSnapshotBase64);
 const coveredBytes = name => base64(vector.covered[name].bytesBase64);
 const utc = text => Date.parse(text.replace(
   /^(\d{4})(\d\d)(\d\d)(\d\d)(\d\d)(\d\d)Z$/, '$1-$2-$3T$4:$5:$6Z'));
-
-// The first token of an outer snapshot, read with the request beside it.
-const readFirst = (outer, root = rsaRoot) => readRsaResponse({
-  response: Buffer.from(outer.timestampResponseDerBytes()),
-  request: Buffer.from(outer.timestampRequestDerBytes()),
-  covered: Buffer.from(outer.compactJwsBytes()), root: root.raw});
 
 const contents = bytes => renewalContents(bytes, snapshot);
 
@@ -87,43 +79,6 @@ function renewedFirstToken(root, renewed, deadline = vector.timestampDeadline, r
   if (!held.snapshot?.equals(snapshot)) return 'snapshot-not-covered';
   if (!held.root?.equals(root.raw)) return 'root-not-covered';
   return 'counts';
-}
-
-// Until the deadline and the end of both RSA certificates the token needs no renewal.
-const needsNoRenewal = (time, deadline, certificates) => time < Date.parse(deadline) &&
-  certificates.every(({validTo}) => time <= Date.parse(validTo));
-const earliest = dates => dates.reduce((a, b) => Date.parse(b) < Date.parse(a) ? b : a);
-
-// Example caller with a validation time. The RSA token alone counts while it needs no
-// renewal. A caller that gives a chain gets the decision on the whole chain at any time.
-// revocations are facts about the RSA certificate and about those of the chain. root is the
-// RSA root that the caller has configured. A test can give another reader of the RSA token or
-// another outer snapshot that the caller holds.
-function firstTokenAt(validationTime, evidence, deadline = timed.timestampDeadline, revocations,
-  root = rsaRoot, read = readFirst, stored = snapshot) {
-  let facts;
-  try {
-    facts = revocationsAt(validationTime, revocations);
-  } catch {
-    return 'revocation-form';
-  }
-  const outer = restoreSyntheticOuterEvidence(stored);
-  const first = read(outer, root);
-  const time = Date.parse(validationTime);
-  const certificates = [first.signer, root];
-  if (time < first.genTime) return 'before-the-first-token';
-  if (!withinValidity(first)) return 'first-token-outside-its-certificates';
-  if (isAfterRevocation(facts, first.signer, first.latest)) return 'token-after-revocation';
-  const limits = renewalLimits(facts, first.signer);
-  if (evidence === undefined)
-    return limits.length === 0 && needsNoRenewal(time, deadline, certificates) ? 'counts' : 'no-renewal';
-  const held = renewalContents(evidence.record, stored);
-  if (!held.snapshot?.equals(stored)) return 'snapshot-not-covered';
-  if (!held.root?.equals(root.raw)) return 'root-not-covered';
-  const chain = tokenChain({...evidence, validationTime, revocations,
-    deadline: earliest([deadline, ...limits, ...certificates.map(({validTo}) => validTo)])});
-  if (chain.result !== 'counts') return chain.result;
-  return chain.latest < BigInt(first.genTime) * 1000n ? 'earlier-than-the-first-token' : 'counts';
 }
 
 // The JWS signature needs its own coverage before the earlier tier A deadline,
@@ -344,8 +299,6 @@ test('the first token itself is from the validity period of its RSA certificates
 
 const micros = text => BigInt(Date.parse(text)) * 1000n;
 const period = ([notBefore, notAfter]) => ({notBefore: micros(notBefore), notAfter: micros(notAfter)});
-const rsaRootOf = name => name === 'stored' ? rsaRoot :
-  new X509Certificate(base64(rsaValidity.rsaRootsDerBase64[name]));
 
 test('the reader returns the validity periods of the TSA certificate and of each root', async context => {
   for (const [name, stated] of Object.entries(rsaValidity.rootPeriods))

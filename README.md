@@ -78,7 +78,7 @@ The [timestamp accuracy vector](vectors/timestamp-accuracy.json) fixes how these
 
 The [certificate validity vector](vectors/timestamp-certificate-validity.json) tests that a token gives a time only from the validity period of its TSA certificate and root. The rule belongs to this component. It checks neither revocation nor whether a certificate has expired since. The [RSA certificate validity vector](vectors/rsa-timestamp-certificate-validity.json) tests the same for the RSA token of the outer snapshot, with copies of the RSA root that have another period.
 
-The [token chain vector](vectors/timestamp-token-chain.json) tests coverage at a validation time. After the certificates of a token end, its coverage counts only if a later ML-DSA-87 token renewed it before that end, and so on up to a token whose certificates are still valid.
+The [token chain vector](vectors/timestamp-token-chain.json) tests coverage at a validation time. After the certificates of a token end, its coverage counts only if a later ML-DSA-87 token renewed it before that end, and so on up to a token whose certificates are still valid. The [chain of three vector](vectors/timestamp-token-chain-of-three.json) shows that every link of a longer chain decides.
 
 The [validation time vector](vectors/classical-evidence-at-a-validation-time.json) applies the same rules to the RSA timestamp token and to the two Ed25519 checkpoint signatures of the external log. The RSA token alone counts until the tier B deadline or the end of its certificates, and after that only through a renewal in time. Each checkpoint signature is decided on its own.
 
@@ -88,7 +88,7 @@ The [signer certificate vector](vectors/timestamp-signer-certificate.json) tests
 
 The [certificate form vector](vectors/timestamp-certificate-form.json) tests the form of the two certificates of an ML-DSA-87 timestamp token. The readers here refuse the key identifiers that the certificates of TSAs in use usually have, so they read synthetic tokens only. The [no revocation extension vector](vectors/timestamp-certificate-no-revocation-extension.json) tests that they also refuse the `noRevAvail` extension of RFC 9608.
 
-The [RSA root form vector](vectors/rsa-timestamp-root-form.json) tests the same for an RSA timestamp response, whose stored certificates have these key identifiers. It holds changed copies of the root that the caller configures, such as one with bytes after it or with a key that may not sign certificates.
+The [RSA root form vector](vectors/rsa-timestamp-root-form.json) tests the same for an RSA timestamp response, whose stored certificates have these key identifiers. It holds changed copies of the root that the caller configures, such as one with bytes after it or with a key that may not sign certificates. The [RSA key exponent vector](vectors/rsa-timestamp-key-exponent.json) holds a response that anyone can make if the keys have the exponent 1, and that the readers refuse.
 
 The [certificate purpose vector](vectors/timestamp-certificate-purpose.json) tests that the certificate of a timestamp token is one for timestamping only. Without this rule, the holder of any other certificate from the same root could sign a token that counts. The RSA cases are changed copies of the stored responses.
 
@@ -153,7 +153,7 @@ Run with Node.js 24.15 or later and OpenSSL 3.x on `PATH`:
     npm run check
     npm test
 
-With Python 3, a second reader compares its results with fifty-three of the vectors by the text of the draft:
+With Python 3, a second reader compares its results with fifty-seven of the vectors by the text of the draft:
 
     python3 tools/second-reader/compare.py
 

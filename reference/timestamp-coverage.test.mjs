@@ -3,16 +3,15 @@ import {createHash} from 'node:crypto';
 import {readFileSync} from 'node:fs';
 import test from 'node:test';
 import {readCoveredRecord, readOperationRecord} from './covered-record.mjs';
-import {inspectSyntheticOperation} from './evidence.mjs';
 import {checkFixedToken, isBefore, latestTime, withinValidity} from './fixed-timestamp-token.mjs';
-import {chainInput, revocationInput, tokenChain} from './token-chain.mjs';
+import {coveredSignature, holdsTheSignature, listed, operation as snapshot, operationSignatureAt} from './timed-callers.mjs';
+import {chainInput, revocationInput} from './token-chain.mjs';
 
 const read = name => readFileSync(new URL('../vectors/' + name, import.meta.url));
 const vector = JSON.parse(read('timestamp-coverage.json'));
 const validity = JSON.parse(read('timestamp-certificate-validity.json'));
 const recordForm = JSON.parse(read('covered-record-form.json'));
 const contentOf = JSON.parse(read('operation-record-content.json'));
-const snapshot = read('operation-evidence.json');
 const otherSnapshot = Buffer.from(snapshot.toString('utf8').replace(
   JSON.parse(snapshot).signingOperation.signatureHex,
   JSON.parse(read('optional-jws.json')).signatureHex), 'utf8');
@@ -21,31 +20,6 @@ const base64 = value => Buffer.from(value, 'base64');
 const anchor = base64(vector.trustAnchorDerBase64);
 const tokenBytes = name => base64(vector.tokens[name].tokenDerBase64);
 
-const noPolicy = {requireAttestation: false, requireUserPresence: false,
-  requireUserVerification: false, requireAssociatedWebAuthnResult: false};
-const listed = bytes =>
-  inspectSyntheticOperation(readCoveredRecord(bytes), noPolicy).classicalSignatures;
-
-// Binds the covered bytes to one signature listed in classicalSignatures, to the public key
-// under which it was verified and to the signed content. No other member is compared.
-function coveredSignature(bytes, {signatureHash}) {
-  const {signature, publicKey, content} = readOperationRecord(bytes);
-  const verified = readOperationRecord(snapshot);
-  assert.equal(signature.length, 64);
-  assert.equal(digest('sha256', signature), signatureHash, 'covered signature');
-  assert(publicKey.equals(verified.publicKey), 'covered public key');
-  assert(content.equals(verified.content), 'covered content');
-  return signatureHash;
-}
-
-function holdsTheSignature(bytes) {
-  try {
-    return coveredSignature(bytes, listed(snapshot)[0]) !== undefined;
-  } catch {
-    return false;
-  }
-}
-
 // Example caller: verify the assertion, bind the token to it, compare the latest
 // possible token time with the tier A deadline, and require the token to be from the
 // validity period of its certificates. A record with another form covers nothing.
@@ -53,14 +27,6 @@ function counts(token, deadline = vector.classicalDeadline, root = anchor, bytes
   if (token === null) return false;
   const time = checkFixedToken(token, bytes, root);
   return holdsTheSignature(bytes) && isBefore(latestTime(time), deadline) && withinValidity(time);
-}
-
-// Example caller with a validation time. The signature has no time of its own, so without
-// evidence it never counts.
-function operationSignatureAt(validationTime, evidence, revocations) {
-  if (evidence === undefined) return 'no-coverage';
-  if (!holdsTheSignature(evidence.record)) return 'content-not-covered';
-  return tokenChain({...evidence, validationTime, revocations, deadline: contentOf.operationDeadline}).result;
 }
 
 test('coverage vector pins the operation record and states synthetic times', () => {

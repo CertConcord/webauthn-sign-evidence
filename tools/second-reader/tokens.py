@@ -277,7 +277,7 @@ def read_extensions(content, reason, rsa):
 
 
 def public_key(raw, reason, rsa):
-    """The key bits of an ML-DSA-87 key, or of an RSA key with two positive integers."""
+    """The key bits of an ML-DSA-87 key, or of an RSA key with an exponent inside its limits."""
     if not rsa:
         need(raw.startswith(PUBLIC_KEY), reason)
         return raw[len(PUBLIC_KEY):]
@@ -285,7 +285,8 @@ def public_key(raw, reason, rsa):
     need(algorithm[2] == RSA_KEY and held[0] == BITS and held[1][:1] == b'\0', reason)
     numbers = elements(only(held[1][1:], SEQUENCE, reason))
     need(tags(numbers) == [INTEGER, INTEGER], reason)
-    need(all(whole_number(number, reason) > 0 for _, number, _ in numbers), reason)
+    modulus, exponent = (whole_number(number, reason) for _, number, _ in numbers)
+    need(exponent % 2 == 1 and 3 <= exponent < modulus, reason)
     return held[1][1:]
 
 

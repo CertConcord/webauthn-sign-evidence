@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
 import {readFileSync} from 'node:fs';
 import test from 'node:test';
-import {readCoveredRecord, readLogTimeRecord, readOperationRecord} from './covered-record.mjs';
+import {readCoveredRecord, readLogTimeRecord, readOperationRecord, readTokenRenewalRecord} from './covered-record.mjs';
 import {inspectSyntheticOperation} from './evidence.mjs';
 import {checkFixedToken} from './fixed-timestamp-token.mjs';
 import {afterKeyEnd, evidenceBytes, keyEnd} from './log-key-end.mjs';
@@ -38,6 +38,47 @@ test('a revoked certificate decides on the tokens under it or under its key', as
     await context.test(id, () => assert.equal(chainResult({validationTime,
       ...chainInput(revoked, evidence, {operation}), deadline: revoked.operationDeadline,
       revocations: revocationInput(revoked, revocations)}), expected));
+});
+
+const three = JSON.parse(read('timestamp-token-chain-of-three.json'));
+const threeInput = ({validationTime, evidence, revocations}) => ({validationTime,
+  ...chainInput(three, evidence, {operation}), deadline: three.operationDeadline,
+  revocations: revocationInput(three, revocations)});
+
+test('every link of a chain of three tokens decides, from the first to the last', async context => {
+  assert.deepEqual([three.issuedByTsa, three.timesAreSynthetic, three.operationDeadline],
+    [false, true, vector.classicalDeadline]);
+  for (const item of three.cases)
+    await context.test(item.id, () => assert.equal(chainResult(threeInput(item)), item.expected));
+});
+
+test('each wrong link in a chain of three tokens is the only one', () => {
+  const root = name => base64(three.rootsDerBase64[name]);
+  // For each later link: the record holds the token before it, its root is the one that issued that
+  // token, and the token of the link covers the record.
+  const links = id => {
+    const {chain, record} = threeInput(three.cases.find(item => item.id === id));
+    return chain.slice(1).map((link, index) => {
+      const held = readTokenRenewalRecord(link.record);
+      let covers = true;
+      try { checkFixedToken(link.token, link.record, root('root')); } catch { covers = false; }
+      if (index === 0) checkFixedToken(chain[0].token, record, root('root'));
+      return [held.token.equals(chain[index].token), held.root.equals(root('root')), covers];
+    });
+  };
+  const right = [true, true, true];
+  assert.deepEqual(links('three-tokens'), [right, right]);
+  assert.deepEqual(links('second-record-holds-another-token'), [[false, true, true], right]);
+  assert.deepEqual(links('third-record-holds-another-token'), [right, [false, true, true]]);
+  assert.deepEqual(links('third-record-holds-another-trusted-root'), [right, [true, false, true]]);
+  assert.deepEqual(links('third-token-over-another-record'), [right, [true, true, false]]);
+  // That token is right for the record that it names, so its record is the only fault.
+  const {tokenDerBase64: moved, record: covered} = three.tokens.thirdOverSecondRecord;
+  checkFixedToken(base64(moved), base64(three.recordsBase64[covered]), root('root'));
+  for (const id of ['third-earlier-than-second', 'second-earlier-than-first', 'second-outside-its-certificates'])
+    assert.deepEqual(links(id), [right, right]);
+  for (const {tokenDerBase64, tokenDerSha256} of Object.values(three.tokens))
+    assert.equal(sha256(base64(tokenDerBase64)), tokenDerSha256);
 });
 
 test('the first rule that fails gives the result of a chain', async context => {

@@ -62,6 +62,9 @@ record_older = load('log-record-older.json')
 validity = load('timestamp-certificate-validity.json')
 record_form = load('covered-record-form.json')
 token_chain = load('timestamp-token-chain.json')
+chain_of_three = load('timestamp-token-chain-of-three.json')
+caller_pairs = load('caller-rule-pairs.json')
+key_end_pairs = load('log-key-end-rule-pairs.json')
 key_end = load('log-time-after-key-end.json')
 timed = load('classical-evidence-at-a-validation-time.json')
 revoked = load('timestamp-certificate-revoked.json')
@@ -70,6 +73,7 @@ signer_certificate = load('timestamp-signer-certificate.json')
 purpose = load('timestamp-certificate-purpose.json')
 certificate_form = load('timestamp-certificate-form.json')
 rsa_root_form = load('rsa-timestamp-root-form.json')
+rsa_exponent = load('rsa-timestamp-key-exponent.json')
 critical = load('timestamp-certificate-critical-extension.json')
 signed_attributes = load('timestamp-signed-attributes.json')
 boundaries = load('record-reader-boundaries.json')
@@ -97,11 +101,18 @@ def present(vector, file, group):
     """The cases with the present result, where the vector states that of an earlier rule."""
     other = {item['id']: item for item in superseded
              if (item['file'], item['array']) == (f'vectors/{file}', f'/{group}')}
-    listed = {item['id']: item['expected'] for item in vector[group] if item['id'] in other}
-    if listed != {name: item['earlier']['expected'] for name, item in other.items()}:
+    listed = {item['id']: {member: item[member] for member in other[item['id']]['earlier'] if member in item}
+              for item in vector[group] if item['id'] in other}
+    if listed != {name: item['earlier'] for name, item in other.items()}:
         raise SystemExit(f'{file}: a superseded result is not in the vector')
-    return [{**item, 'expected': other[item['id']]['now']['expected'] if item['id'] in other else item['expected']}
-            for item in vector[group]]
+    changed = []
+    for item in vector[group]:
+        entry = other.get(item['id'], {'earlier': {}, 'now': {}})
+        kept = {member: value for member, value in item.items() if member not in entry['earlier']}
+        if set(kept) & set(entry['now']):
+            raise SystemExit(f'{file}: a member that is new in the index is in the vector')
+        changed.append({**kept, **entry['now']})
+    return changed
 
 
 for _group in ('forms', 'cases', 'rsa'):
@@ -116,7 +127,7 @@ operation = (VECTORS / 'operation-evidence.json').read_bytes()
 jws = load('optional-jws.json')['compactAscii'].encode('ascii')
 
 KEY = ('origin', 'keyName', 'keyIdHex', 'publicKeyRawHex')
-CASES = 3197
+CASES = 3434
 left_out = None  # The statement of the draft that the second part leaves out.
 
 
@@ -689,7 +700,8 @@ def rsa_root(item):
 
 def has_certificates(vector):
     """Whether a vector holds the certificates of its facts and records of its own for the RSA token."""
-    return any(vector is own for own in (rsa_validity, rule_order, jws_time, jws_verified, beside_rsa))
+    return 'recordName' in vector or any(
+        vector is own for own in (rsa_validity, rule_order, jws_time, jws_verified, beside_rsa))
 
 
 def renewal_bytes(name, vector):
@@ -898,6 +910,21 @@ def rsa_root_form_case(item):
     return rsa_root_case(item)
 
 
+def rsa_exponent_form_case(item):
+    """Whether the form of the changed certificate alone allows it. No signature is verified."""
+    tokens.token_certificate(with_changes(decode(rsa['rootsDerBase64'][item['in']]), item['changes']),
+                             'RSA certificate chain', rsa=True)
+    return 'read'
+
+
+def rsa_exponent_response_case(item):
+    """A whole response under its own root, with the request of the stored one."""
+    stored = next(case for case in rsa['cases'] if case['id'] == 'stored-response')
+    responses.response(decode(item['responseDerBase64']), decode(stored['requestDerBase64']),
+                       decode(rsa['coveredBase64'][stored['covered']]), decode(item['rootDerBase64']))
+    return 'read'
+
+
 def rsa_root_case(item):
     """The stored RSA response, where the root or the response has the changes of the item."""
     stored = next(case for case in rsa['cases'] if case['id'] == 'stored-response')
@@ -921,24 +948,30 @@ def rsa_pair_case(item):
     return 'read'
 
 
+def checkpoint_signature_at(item, evidence, note, vector):
+    """One Ed25519 checkpoint signature at a validation time, with the chain that is given for it."""
+    need(evidence is not None, 'no coverage')
+    stated = evidence['record']
+    raw = decode(vector['recordsBase64'][stated]) if stated in vector['recordsBase64'] else \
+        covered_bytes(log_coverage, stated)
+    try:
+        key, *held = records.checkpoint_record(raw)
+    except Refused:
+        raise Refused('checkpoint record') from None
+    need(key == ed25519['publicKeyRawHex'], 'log key in the record')
+    need(note in held, 'checkpoint in the record')
+    # The form of the facts comes after the record, like for the operation signature.
+    facts = revocation_facts(item, item['validationTime'], vector)
+    timed_chain(evidence, raw, timed['checkpointDeadline'], item['validationTime'], vector, facts)
+    return 'counts'
+
+
 def checkpoint_time_case(item, vector=timed):
     """Each of the two Ed25519 checkpoint signatures with its own chain."""
-    facts = revocation_facts(item, item['validationTime'])
     results = {}
     for name, note in CHECKPOINTS.items():
         try:
-            need(name in item, 'no coverage')
-            stated = item[name]['record']
-            raw = covered_bytes(log_coverage, stated) if stated in log_coverage['covered'] else \
-                decode(vector['recordsBase64'][stated])
-            try:
-                key, *held = records.checkpoint_record(raw)
-            except Refused:
-                raise Refused('checkpoint record') from None
-            need(key == ed25519['publicKeyRawHex'], 'log key in the record')
-            need(note in held, 'checkpoint in the record')
-            timed_chain(item[name], raw, timed['checkpointDeadline'], item['validationTime'], vector, facts)
-            results[name] = 'counts'
+            results[name] = checkpoint_signature_at(item, item.get(name), note, vector)
         except Refused as refusal:
             results[name] = next(rule for rule in [*timed['rules'], *token_chain['rules'], *revoked['rules']]
                                  if REASONS.get(rule) == str(refusal))
@@ -1105,10 +1138,10 @@ def record_case(kind, item):
     need(found == RECORD_CONTENTS[kind], 'covered content')
 
 
-def operation_content(evidence):
+def operation_content(evidence, vector=record_content):
     """The bytes that the first token covers, if they hold the listed signature, its key and its content."""
     name = evidence['record']
-    raw = operation if name == 'operation' else decode(record_content['recordsBase64'][name])
+    raw = operation if name == 'operation' else decode(vector['recordsBase64'][name])
     try:
         held = records.operation_record(raw)
     except Refused:
@@ -1132,14 +1165,137 @@ def operation_covered(item):
             tokens.latest_time(time) < tokens.micros(record_content['operationDeadline']))
 
 
-def operation_signature_at(item):
+def operation_signature_at(item, vector=record_content):
     """The signature of the operation record at a validation time."""
     need('evidence' in item, 'no coverage')
-    covered = operation_content(item['evidence'])
-    facts = revocation_facts(item, item['validationTime'], record_content)
+    covered = operation_content(item['evidence'], vector)
+    facts = revocation_facts(item, item['validationTime'], vector)
     timed_chain(item['evidence'], covered, record_content['operationDeadline'], item['validationTime'],
-                record_content, facts)
+                vector, facts)
     return 'counts'
+
+
+def pairs_over(record, vector=caller_pairs, others=()):
+    """The vector with the tokens over one record, and the bytes of all its records."""
+    listed = vector['tokens'][record]
+    held = {name: json.dumps({'format': 'synthetic-token-renewal-record-v1', 'tokenDerBase64': token['tokenDerBase64'],
+                              'rootCertificateDerBase64': vector['rootsDerBase64']['root']}, separators=(',', ':')).encode()
+            for name, token in listed.items()}
+    if others:
+        return {**vector, 'tokens': listed, 'recordsBase64': {
+            **others, **{name: base64.b64encode(raw).decode() for name, raw in held.items()},
+            'unreadable': base64.b64encode(b'{}').decode()}}
+    return {**vector, 'recordName': record, 'tokens': listed, 'recordsBase64': {
+        name: base64.b64encode(raw).decode() for name, raw in {
+            **held, 'unreadable': b'{}', 'operation': operation,
+            'previousCheckpoint': covered_bytes(log_coverage, 'previousCheckpoint'),
+            'otherKeyAndCheckpoint': decode(rule_order['recordsBase64']['otherKeyAndCheckpoint']),
+            'snapshotAndRoot': covered_bytes(renewal, 'snapshotAndRoot')}.items()}}
+
+
+PAIRS_OVER = {record: pairs_over(record) for record in caller_pairs['tokens']}
+
+
+def with_records(item):
+    """The item with the record of each later token by its name, which is the token that it holds."""
+    if 'evidence' not in item:
+        return item
+    links = [{'token': link['token'], **({'record': link['holds']} if 'holds' in link else {})}
+             for link in item['evidence']['chain']]
+    return {**item, 'evidence': {**item['evidence'], 'chain': links}}
+
+
+def pair_result(item):
+    """The result of the caller that the item names, for its evidence, time and facts."""
+    vector = PAIRS_OVER[item['evidence']['record'] if 'evidence' in item else 'operation']
+    item = with_records(item)
+    try:
+        if item['caller'] == 'rsaToken':
+            return first_token_case(item, vector, PAIR_FIRST[item['rsaRoot']])
+        if item['caller'] == 'operationSignature':
+            return operation_signature_at(item, vector)
+        return checkpoint_signature_at(item, item.get('evidence'), CHECKPOINTS[item['signature']], vector)
+    except Refused as refusal:
+        return PAIR_RULES[str(refusal)]
+
+
+def pair_run(run):
+    """One caller with every combination of the parts over one record, or without evidence."""
+    parts = caller_pairs['parts']
+    evidences = [{}] if 'record' not in run else [
+        {'evidence': {'record': run['record'], 'chain': chain, **anchors}}
+        for chain in parts['chains'] for anchors in parts['roots']]
+    caller = {name: run[name] for name in ('caller', 'rsaRoot', 'signature') if name in run}
+    return pair_counts(pair_result, [{**caller, **evidence, 'validationTime': time, **facts}
+                                     for evidence in evidences for time in parts['times'] for facts in parts['facts']])
+
+
+def pair_counts(result, items):
+    """The number of each result and the hash of all, with each token and certificate read once."""
+    plain = tokens.token, tokens.certificate
+    tokens.token, tokens.certificate = PAIR_READERS
+    try:
+        found = [result(item) for item in items]
+    finally:
+        tokens.token, tokens.certificate = plain
+    return {'count': len(found), 'results': dict(Counter(found)),
+            'sha256': hashlib.sha256('\n'.join(found).encode('utf-8')).hexdigest()}
+
+
+PAIR_FIRST = {name: first_token(rsa_root({'rsaRoot': name}))
+              for name in sorted({run['rsaRoot'] for run in caller_pairs['runs'] if 'rsaRoot' in run})}
+PAIR_READERS = remembered(tokens.token), remembered(tokens.certificate)
+
+
+def key_pair_decision(log, now):
+    """The time and the note of the checkpoint that decides, or the reason why there is none; kept for each time."""
+    if (log, now) not in KEY_PAIR_DECISIONS:
+        try:
+            found = log_time_decision(key_end_pairs['parts']['logs'][log], now or log_time['verificationTime'])
+        except Refused as refusal:
+            found = refusal
+        KEY_PAIR_DECISIONS[log, now] = found
+    return KEY_PAIR_DECISIONS[log, now]
+
+
+def key_pair_result(item):
+    """The time of a log checkpoint after the end of trust in the log key, with facts about certificates."""
+    now, source = item.get('validationTime'), key_end_pairs['parts']['logs'][item['log']]['timeSource']
+    item = with_records(item)
+    try:
+        decided = key_pair_decision(item['log'], now)
+        if isinstance(decided, Refused):
+            raise Refused(str(decided))
+        key = {**log_time['keys'], 'log-test-policy.json': ed25519}[source['key']]['publicKeyRawHex']
+        return after_key_end(*decided, key, source, now, item.get('evidence'),
+                             KEY_PAIRS_OVER[item['evidence']['record']] if 'evidence' in item else key_end_pairs, item)
+    except Refused as refusal:
+        return KEY_PAIR_RULES[str(refusal)]
+
+
+def key_pair_case(item):
+    """The result of a case, where the rule of the chain is a member of its own."""
+    first, *rule = key_pair_result(item).split(' ')
+    need([first, *rule] == [item['expected'], *([item['chainRule']] if 'chainRule' in item else [])], 'another result')
+    return first
+
+
+def key_pair_run(run):
+    """One log with every combination of the parts over one record, or with the times alone."""
+    parts = key_end_pairs['parts']
+    evidences = [{}] if 'record' not in run else [
+        {'evidence': {'record': run['record'], 'chain': chain, **anchors}}
+        for chain in parts['chains'] for anchors in parts['roots']]
+    return pair_counts(key_pair_result, [
+        {'log': run['log'], **evidence, **({'validationTime': time} if time else {}), **facts}
+        for evidence in evidences for time in parts['times'] for facts in (parts['facts'] if evidence else [{}])])
+
+
+KEY_PAIR_DECISIONS = {}
+KEY_PAIRS_OVER = {record: pairs_over(record, key_end_pairs, {
+    'everyCheckpoint': key_end_pairs['recordsBase64']['everyCheckpoint'], 'anotherCheckpoint': key_end['recordsBase64']['anotherTime'],
+    'anotherKey': key_end['recordsBase64']['anotherKey'], 'olderFormat': key_end['recordsBase64']['olderFormat']})
+    for record in key_end_pairs['tokens']}
 
 
 def record_content_case(item):
@@ -1249,11 +1405,11 @@ def key_end_case(item):
     source, now = item['timeSource'], item.get('validationTime')
     time, note = log_time_decision(item, now or log_time['verificationTime'])
     return after_key_end(time, note, log_time['keys'][source['key']]['publicKeyRawHex'], source,
-                         now, item.get('evidence'))
+                         now, item.get('evidence'), stated=item)
 
 
-def after_key_end(time, note, log_key, source, now, evidence, vector=key_end):
-    """The rules on the end of trust in the key that signed the time."""
+def after_key_end(time, note, log_key, source, now, evidence, vector=key_end, stated=None):
+    """The rules on the end of trust in the key that signed the time. stated has the facts, if any."""
     if 'trustedUntil' not in source:
         return 'counts'
     need(now is not None, 'no validation time')
@@ -1263,7 +1419,6 @@ def after_key_end(time, note, log_key, source, now, evidence, vector=key_end):
 
     def covered(name):
         return operation if name == 'operation' else decode(vector['recordsBase64'][name])
-    first, *later = evidence['chain']
     try:
         key, *notes = records.checkpoint_record(covered(evidence['record']),
                                                 'synthetic-log-time-record-v1')
@@ -1271,11 +1426,9 @@ def after_key_end(time, note, log_key, source, now, evidence, vector=key_end):
         raise Refused('log time record') from None
     need(key == log_key, 'log key in the record')
     need(note in notes, 'checkpoint in the record')
-    links = [(decode(vector['tokens'][link['token']]['tokenDerBase64']), covered(name))
-             for link, name in [(first, evidence['record']),
-                                *((link, link['record']) for link in later)]]
     try:
-        latest = chain_of_tokens(links, vector, evidence, source['trustedUntil'], now)
+        facts = revocation_facts(stated or {}, now, vector)
+        latest = timed_chain(evidence, covered(evidence['record']), source['trustedUntil'], now, vector, facts)
     except Refused as refusal:
         raise Refused(f'chain, {refusal}') from None
     need(time <= latest, 'checkpoint later than its token')
@@ -1750,6 +1903,13 @@ GROUPS = {
                     {'result': 'refused', 'rule': 'rsa ' + item['expected']})}
                 for item in rsa_root_form[group]] for group in ('roots', 'pairs', 'responses')
     }, {'roots': rsa_root_form_case, 'pairs': rsa_pair_case, 'responses': rsa_root_case}, []),
+    'rsa-timestamp-key-exponent.json': ({
+        group: [{**item, 'in': {'roots': 'root', 'signers': 'signer'}.get(group),
+                 **({'result': 'accepted'} if item['expected'] == 'read' else
+                    {'result': 'refused', 'rule': 'rsa ' + item['expected']})}
+                for item in rsa_exponent[group]] for group in ('roots', 'signers', 'responses')
+    } | {'superseded': rsa_exponent['superseded']}, {
+        'roots': rsa_exponent_form_case, 'signers': rsa_exponent_form_case, 'responses': rsa_exponent_response_case}, ['superseded']),
     'timestamp-certificate-critical-extension.json': ({
         group: [{**item, 'in': 'root' if group == 'rsaRoots' else 'response',
                  **({'result': 'accepted'} if item['expected'] in ('read', 'counts') else
@@ -2023,6 +2183,27 @@ GROUPS['jws-signature-beside-the-rsa-token.json'] = ({
     'combinations': [{**item, 'result': 'accepted', 'expected': {name: item[name] for name in ('count', 'results', 'sha256')}}
                      for item in beside_rsa['combinations']],
 }, {'cases': beside_rsa_case, 'combinations': combination_case}, [])
+
+GROUPS['timestamp-token-chain-of-three.json'] = ({
+    'cases': [{**item, 'result': 'accepted'} if item['expected'] == 'counts' else
+              {**item, 'result': 'refused', 'rule': item['expected']} for item in chain_of_three['cases']],
+}, {'cases': lambda item: revoked_chain_case(item, chain_of_three)}, [])
+
+REASONS.update({f'token-chain {rule}': f'chain, {REASONS[rule]}'
+                for rule in [*token_chain['rules'], *revoked['rules']] if f'token-chain {rule}' not in REASONS})
+KEY_PAIR_RULES = {reason: rule for run in key_end_pairs['runs'] for rule in run['results'] if rule != 'counts'
+                  for reason in REASONS[rule].split('|')}
+GROUPS['log-key-end-rule-pairs.json'] = ({
+    'cases': [{**item, 'result': 'accepted'} for item in key_end_pairs['cases']],
+    'runs': [{**item, 'result': 'accepted', 'expected': {name: item[name] for name in ('count', 'results', 'sha256')}}
+             for item in key_end_pairs['runs']],
+}, {'cases': key_pair_case, 'runs': key_pair_run}, [])
+PAIR_RULES = {REASONS[rule]: rule for run in caller_pairs['runs'] for rule in run['results'] if rule != 'counts'}
+GROUPS['caller-rule-pairs.json'] = ({
+    'cases': [{**item, 'result': 'accepted'} for item in caller_pairs['cases']],
+    'runs': [{**item, 'result': 'accepted', 'expected': {name: item[name] for name in ('count', 'results', 'sha256')}}
+             for item in caller_pairs['runs']],
+}, {'cases': pair_result, 'runs': pair_run}, [])
 
 GROUPS['operation-record-content.json'] = (
     {'cases': [{**item, 'result': 'accepted'} for item in record_content['cases']]},

@@ -205,14 +205,17 @@ function readExtensions(field, rsa) {
     subjectKey, authorityKey};
 }
 
-// The public key: ML-DSA-87, or two positive integers for RSA.
+// The public key: ML-DSA-87, or the modulus and the exponent for RSA. Under the exponent 1 anyone can
+// compute a signature that verifies. RFC 8017 section 3.1 gives the limits.
 function checkKey(key, rsa) {
   if (!rsa) return assert(rawHex(key).startsWith(ML_DSA_87_KEY));
   const [algorithm, bits, ...rest] = elements(only(key.raw, 0x30));
   assert(rawHex(algorithm) === RSA_KEY && bits.tag === 0x03 && bits.content[0] === 0);
   const numbers = elements(only(bits.content.subarray(1), 0x30));
   assert(rest.length === 0 && numbers.length === 2);
-  assert(numbers.every(number => number.tag === 0x02 && integer(number) > 0n));
+  assert(numbers.every(number => number.tag === 0x02));
+  const [modulus, exponent] = numbers.map(integer);
+  assert(exponent % 2n === 1n && exponent >= 3n && exponent < modulus);
 }
 
 // Reads a whole certificate, so that no part of it is left to the certificate parser of one
