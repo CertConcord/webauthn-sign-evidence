@@ -4,11 +4,12 @@ import {readFileSync} from 'node:fs';
 import test from 'node:test';
 import {checkFixedToken, elements, isBefore, latestTime, withinValidity}
   from './fixed-timestamp-token.mjs';
+import {partsOfFirst, resultByRules} from './caller-rule-pairs.mjs';
 import {jwsSignatureAt, renewalContents} from './jws-signature.mjs';
 import {freezeSyntheticOuterEvidence, restoreSyntheticOuterEvidence} from './outer-evidence.mjs';
 import {readRsaResponse} from './rsa-timestamp-response.mjs';
-import {earliest, firstTokenAt, needsNoRenewal, readFirst, rsaRoot, rsaRootOf, snapshot} from './timed-callers.mjs';
-import {chainInput, revocationInput} from './token-chain.mjs';
+import {earliest, endOf, firstTokenAt, needsNoRenewal, readFirst, rsaRoot, rsaRootOf, snapshot} from './timed-callers.mjs';
+import {chainInput, revocationInput, tokenChain} from './token-chain.mjs';
 
 const load = name => JSON.parse(readFileSync(new URL('../vectors/' + name, import.meta.url), 'utf8'));
 const vector = load('first-token-renewal.json');
@@ -56,7 +57,7 @@ function readRenewal(name) {
 
 // A renewal must come before the end of every certificate of the token that it renews.
 const beforeEnds = (latest, certificates) =>
-  certificates.every(({validTo}) => isBefore(latest, validTo));
+  certificates.every(certificate => isBefore(latest, endOf(certificate)));
 
 // Example caller. The first token holds two RSA signatures, on the token and on
 // the TSA certificate. Both keep counting only through one renewal that covers
@@ -97,7 +98,7 @@ test('the first token and its TSA certificate verify under the RSA test root', (
   const covered = Buffer.from(outer.compactJwsBytes());
   const request = Buffer.from(outer.timestampRequestDerBytes());
   const first = readFirst(outer);
-  assert(first.genTime < Date.parse(vector.jwsDeadline));
+  assert(first.genTimeMicros < BigInt(Date.parse(vector.jwsDeadline)) * 1000n);
   assert.deepEqual(first.signer.raw, new X509Certificate(responses.testLeafPem).raw);
   assert.deepEqual(first.signature, coveredBytes('signatureOnly'));
   const changed = Buffer.from(response);
@@ -211,8 +212,9 @@ test('the vector states the time and the ends of the RSA token', () => {
   const outer = restoreSyntheticOuterEvidence(snapshot);
   const first = readFirst(outer);
   const {genTime, signerNotAfter, rootNotAfter} = timed.firstTokenPeriod;
-  assert.deepEqual([genTime, signerNotAfter, rootNotAfter].map(Date.parse),
-    [first.genTime, ...[first.signer, rsaRoot].map(({validTo}) => Date.parse(validTo))]);
+  assert.equal(micros(genTime), first.genTimeMicros);
+  assert.deepEqual([signerNotAfter, rootNotAfter].map(Date.parse),
+    [first.signer, rsaRoot].map(({validTo}) => Date.parse(validTo)));
   assert.equal(timed.timestampDeadline, vector.timestampDeadline);
   assert.equal(BigInt(Date.parse(revoked.firstTokenLatest)) * 1000n, first.latest);
 });
@@ -226,8 +228,7 @@ test('the first of the two certificate ends decides, in either order', () => {
   for (const certificates of [[early, late], [late, early]]) {
     assert.equal(needsNoRenewal(end, '2050-01-01T00:00:00Z', certificates), true);
     assert.equal(needsNoRenewal(end + 1000, '2050-01-01T00:00:00Z', certificates), false);
-    assert.equal(earliest(['2050-01-01T00:00:00Z', ...certificates.map(({validTo}) => validTo)]),
-      early.validTo);
+    assert.equal(earliest(['2050-01-01T00:00:00Z', ...certificates.map(endOf)]), endOf(early));
   }
 });
 
@@ -293,8 +294,7 @@ test('a renewal must be from the validity period of its own certificates', () =>
 test('the first token itself is from the validity period of its RSA certificates', () => {
   const first = readFirst(restoreSyntheticOuterEvidence(snapshot));
   assert.equal(withinValidity(first), true);
-  assert.deepEqual([first.genTimeMicros, first.genTimeMicros + first.accuracyMicros],
-    [BigInt(first.genTime) * 1000n, first.latest]);
+  assert.equal(first.genTimeMicros + first.accuracyMicros, first.latest);
 });
 
 const micros = text => BigInt(Date.parse(text)) * 1000n;
@@ -360,6 +360,32 @@ test('the rule holds for the period of the TSA certificate too', async context =
         renewedFirstToken(rsaRoot, null, undefined, read)];
       const outside = 'first-token-outside-its-certificates';
       assert.deepEqual(results, expected ? ['counts', 'no-renewal'] : [outside, outside]);
+    });
+});
+
+// The time of a token is signed too, so here only the time that the reader returns is another one. The latest
+// time of the first renewal token is a whole second in one case and one microsecond less in the other.
+test('the caller and its rules compare the time of the RSA token to the microsecond', async context => {
+  const stored = readFirst(restoreSyntheticOuterEvidence(snapshot));
+  const results = (genTimeMicros, validationTime, chain) => {
+    const first = {...stored, genTimeMicros, latest: genTimeMicros + 1000000n};
+    return [firstTokenAt(validationTime, chain, undefined, undefined, rsaRoot, () => first),
+      resultByRules('rsaToken', {parts: partsOfFirst(first, rsaRoot)}, {validationTime, evidence: chain}, [])];
+  };
+  const others = [['2026-12-01T00:00:00Z', undefined, micros('2026-12-01T00:00:00Z'), 'before-the-first-token']];
+  for (const name of ['renewed-at-the-same-time', 'renewal-one-microsecond-before-the-first-token']) {
+    const {validationTime, evidence} = timed.firstToken.find(({id}) => id === name);
+    const chain = chainInput(timed, evidence, {snapshotAndRoot: coveredBytes('snapshotAndRoot')});
+    const {latest} = tokenChain({...chain, validationTime, deadline: timed.timestampDeadline});
+    others.push([validationTime, chain, latest, 'earlier-than-the-first-token']);
+  }
+  assert.deepEqual(others.map(([, , time]) => time % 1000n), [0n, 0n, 999n]);
+  for (const later of [-1n, 0n, 1n, 400n, 999n, 1000n])
+    await context.test(`${later} microseconds after the other time`, () => {
+      for (const [validationTime, chain, time, refused] of others) {
+        const expected = later > 0n ? refused : 'counts';
+        assert.deepEqual(results(time + later, validationTime, chain), [expected, expected]);
+      }
     });
 });
 

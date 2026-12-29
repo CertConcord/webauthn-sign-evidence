@@ -6,7 +6,8 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import test from 'node:test';
 import {fileURLToPath} from 'node:url';
-import {readRsaResponse} from './rsa-timestamp-response.mjs';
+import {certificateForm, timeMicros} from './fixed-timestamp-token.mjs';
+import {readRsaResponse, readRsaTstInfo} from './rsa-timestamp-response.mjs';
 
 const path = new URL('../vectors/rsa-timestamp-response.json', import.meta.url);
 const load = name => JSON.parse(readFileSync(new URL('../vectors/' + name, import.meta.url), 'utf8'));
@@ -45,9 +46,9 @@ test('each RSA response gives the stated result', async context => {
     await context.test(item.id, () => {
       if (item.expected !== 'counts')
         return assert.throws(() => readRsaResponse(inputs(item)), {message: item.expected});
-      const {signer, genTime, latest} = readRsaResponse(inputs(item));
+      const {signer, genTimeMicros, latest} = readRsaResponse(inputs(item));
       assert.deepEqual(signer.raw, base64(vector.rootsDerBase64.signer));
-      assert.equal(latest, BigInt(genTime + 1000) * 1000n);
+      assert.equal(latest, genTimeMicros + 1000000n);
     });
 });
 
@@ -80,4 +81,36 @@ test('the builder gives the same vector again', () => {
     // A failed deepEqual would compute the difference of the whole files.
     assert(readFileSync(copy).equals(readFileSync(path)), 'other bytes');
   });
+});
+
+// The TSTInfo of the stored response, the subject that it names and the bytes that it covers.
+function storedTstInfo() {
+  const item = vector.cases[0], {response, covered, root} = inputs(item);
+  const marker = Buffer.from('060b2a864886f70d0109100104a0', 'hex');
+  // After the content type: [0] and an OCTET STRING, each with a length of one or two bytes.
+  const skip = at => ({start: at + 2 + (response[at + 1] > 0x80 ? response[at + 1] - 0x80 : 0),
+    length: response[at + 1] > 0x80 ? response.readUIntBE(at + 2, response[at + 1] - 0x80) : response[at + 1]});
+  const octets = skip(skip(response.indexOf(marker) + marker.length - 1).start);
+  const bytes = Buffer.from(response.subarray(octets.start, octets.start + octets.length));
+  const {signer} = readRsaResponse({response, request: inputs(item).request, covered, root});
+  return {bytes, covered, signer, root};
+}
+
+test('the TSTInfo of an RSA token has one second of accuracy, no extensions and no year 0000', () => {
+  const {bytes, covered, signer} = storedTstInfo();
+  const subject = certificateForm(signer.raw, {rsa: true}).subject;
+  const read = changed => readRsaTstInfo(changed, covered, subject);
+  assert.equal(typeof read(bytes).micros, 'bigint');
+  const twoSeconds = Buffer.from(bytes);
+  twoSeconds[twoSeconds.indexOf(Buffer.from('3003020101', 'hex')) + 4] = 2;
+  assert.throws(() => read(twoSeconds), /token-form/);
+  // [1] extensions after the tsa field, with the length of the SEQUENCE raised by its four bytes.
+  assert.deepEqual([bytes[1], bytes[2] < 0xfc], [0x81, true]);
+  const extended = Buffer.concat([bytes, Buffer.from('a1023000', 'hex')]);
+  extended[2] += 4;
+  assert.throws(() => read(extended), /token-form/);
+  const yearZero = Buffer.from(bytes);
+  yearZero.write('0000', yearZero.indexOf(Buffer.from('180f', 'hex')) + 2, 'latin1');
+  assert.throws(() => read(yearZero), /token-form/);
+  assert.throws(() => timeMicros('00000101000000Z'), /genTime/);
 });

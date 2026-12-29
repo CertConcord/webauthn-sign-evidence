@@ -1,8 +1,8 @@
-// Shared by the tests that decide on the JWS signature; no reference module imports it.
+// The decision on the JWS signature, for the tests and for the modules that need it.
 import {readCoveredRecord, readRenewalRecord} from './covered-record.mjs';
 import {ed25519SpkiPublicKey, verifyEd25519} from './ed25519-public-key.mjs';
 import {restoreSyntheticOuterEvidence} from './outer-evidence.mjs';
-import {tokenChain} from './token-chain.mjs';
+import {isValidationTime, tokenChain, withRecord} from './token-chain.mjs';
 
 // Base64url without padding has one text for each byte string; Node.js also decodes others.
 function base64url(text) {
@@ -13,7 +13,7 @@ function base64url(text) {
 
 // Reads a compact JWS whose protected header has the one member alg with the value EdDSA. This is
 // narrower than RFC 7515. The signing input is the received text, so white space in the header stays.
-function readJws(bytes) {
+export function readJws(bytes) {
   const parts = bytes.toString('latin1').split('.');
   if (parts.length !== 3) throw new TypeError('A compact JWS has three parts');
   const [header, , signature] = parts.map(base64url);
@@ -50,6 +50,7 @@ export function renewalContents(bytes, snapshot) {
 // has no time of its own, so without evidence it never counts. The caller reads neither the RSA
 // token nor its certificates.
 export function jwsSignatureAt({snapshot, jwsKey, evidence, validationTime, revocations, deadline}) {
+  if (!isValidationTime(validationTime)) return 'validation-time-form';
   let jws;
   try {
     jws = readJws(Buffer.from(restoreSyntheticOuterEvidence(snapshot).compactJwsBytes()));
@@ -58,8 +59,9 @@ export function jwsSignatureAt({snapshot, jwsKey, evidence, validationTime, revo
   }
   if (!verifies(jws, jwsKey)) return 'jws-not-verified';
   if (evidence === undefined) return 'no-coverage';
-  const held = renewalContents(evidence.record, snapshot);
+  const record = evidence.record;  // Read once, so that the record checked here is the one that the chain covers.
+  const held = renewalContents(record, snapshot);
   if (!held.snapshot?.equals(snapshot)) return 'snapshot-not-covered';
   if (!held.jwsKey?.equals(jwsKey)) return 'jws-key-not-covered';
-  return tokenChain({...evidence, validationTime, revocations, deadline}).result;
+  return tokenChain({...withRecord(evidence, record), validationTime, revocations, deadline}).result;
 }

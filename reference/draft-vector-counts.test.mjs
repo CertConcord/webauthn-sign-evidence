@@ -172,6 +172,32 @@ holds('record-reader-boundaries', '# changed copies of stored records', size('re
   count(firstToken, is('counts')), checkpoints.length);
 }
 {
+  const name = 'timestamp-revocation-keys', {certificates, chains, firstToken, checkpoints, keyEnd} = vectorOf(name);
+  add(name, 'It has # certificates, each a copy of a stored one with another public key field, which can hold the same key: # chains over the operation record, '
+    + '# cases of the RSA token, # of the two checkpoint signatures and # of a log key that has ended',
+  Object.keys(certificates).length, chains.length, firstToken.length, checkpoints.length, keyEnd.length);
+  add(name, 'In # cases of the operation and the RSA token the key is that of the token and no renewal came in time',
+    count([...chains, ...firstToken], ({expected}) => ['not-renewed-before-revocation', 'no-renewal', 'after-the-deadline'].includes(expected)));
+}
+{
+  const name = 'revocation-fact-forms', {cases} = vectorOf(name);
+  holds(name, '# cases on the form of a fact in JSON', cases.length);
+  add(name, 'In # of them the facts have a wrong form', count(cases, is('revocation-form')));
+}
+{
+  const name = 'validation-time-forms', {cases, facts} = vectorOf(name);
+  holds(name, '# cases of a validation time for the example callers, # of which count, and # cases of a fact with a time of a wrong form',
+    cases.length, count(cases, is('counts')), facts.length);
+  add(name, 'The result is `validation-time-form` in # of the cases of a validation time', count(cases, is('validation-time-form')));
+}
+{
+  const name = 'stored-proof-revocations', {stored, storedEnd} = vectorOf(name), every = [...stored, ...storedEnd];
+  holds(name, '# cases with facts about revoked certificates for a stored proof or a change of the log key, # of them for a change',
+    every.length, count(every, ({expected}) => 'newKey' in expected));
+  add(name, 'In # cases the signature counts for the old key although a fact names a certificate',
+    count(every, ({expected, revocations}) => expected.oldKey === 'counts' && revocations.some(({certificate}) => certificate)));
+}
+{
   const {superseded} = vectorOf('timestamp-signed-attributes');
   const [cases, rsa] = ['cases', 'rsa'].map(group => now('timestamp-signed-attributes', group));
   holds('timestamp-signed-attributes', '# ML-DSA-87 tokens over the operation record, # of which are read, '
@@ -519,6 +545,12 @@ test('each paragraph that says what a vector holds is compared', () => {
   assert.deepEqual(held.filter(start => !phrases.some(phrase => phrase.startsWith(start))), []);
 });
 
+test('the draft names the roots in the runs for the RSA token', () => {
+  const named = /one for each of the roots (.*?) of the RSA certificate validity vector/.exec(files.draft)[1].match(/[\w-]+(?=`)/g);
+  const used = new Set(vectorOf('caller-rule-pairs').runs.flatMap(({rsaRoot}) => rsaRoot ?? []));
+  assert.deepEqual(named, [...used]);
+});
+
 test('the draft and the README state the counts of the second reader', () => {
   const reader = text('tools/second-reader/compare.py');
   const total = Number(/^CASES = (\d+)$/m.exec(reader)[1]);
@@ -535,7 +567,7 @@ test('the draft and the README state the counts of the second reader', () => {
     ['covered record form', 'covered-record-form'], ['record reader boundary', 'record-reader-boundaries'],
     ['record form boundary', 'record-form-boundaries'], ['small tree', 'log-older-proof-small-trees'],
     ['artifact form', 'log-proof-artifact-forms'], ['CBOR head', 'source-v6-cbor-head-forms'],
-    ['token chain', 'timestamp-token-chain'], ['chain of three', 'timestamp-token-chain-of-three'], ['support list length', 'support-list-length'], ['log key end', 'log-time-after-key-end'], ['log key end pair', 'log-key-end-rule-pairs'],
+    ['token chain', 'timestamp-token-chain'], ['chain of three', 'timestamp-token-chain-of-three'], ['support list length', 'support-list-length'], ['log key end', 'log-time-after-key-end'], ['log key end pair', 'log-key-end-rule-pairs'], ['stored proof revocation', 'stored-proof-revocations'],
     ['caller rule order', 'caller-rule-order'], ['caller rule pair', 'caller-rule-pairs'], ['JWS signature', 'jws-signature-at-a-validation-time'],
     ['JWS verification', 'jws-verification'], ['JWS beside RSA token', 'jws-signature-beside-the-rsa-token'],
     ['checkpoint size', 'log-checkpoint-size-digits'], ['operation record', 'operation-record-content'],
@@ -544,7 +576,7 @@ test('the draft and the README state the counts of the second reader', () => {
     ['validation time', 'classical-evidence-at-a-validation-time'],
     ['RSA certificate validity', 'rsa-timestamp-certificate-validity'],
     ['no revocation extension', 'timestamp-certificate-no-revocation-extension'],
-    ['revoked certificate', 'timestamp-certificate-revoked'], ['signer certificate', 'timestamp-signer-certificate'],
+    ['revoked certificate', 'timestamp-certificate-revoked'], ['revocation key', 'timestamp-revocation-keys'], ['revocation fact form', 'revocation-fact-forms'], ['validation time form', 'validation-time-forms'],['signer certificate', 'timestamp-signer-certificate'],
     ['certificate purpose', 'timestamp-certificate-purpose'], ['certificate form', 'timestamp-certificate-form'],
     ['RSA root form', 'rsa-timestamp-root-form'], ['RSA key exponent', 'rsa-timestamp-key-exponent'], ['critical extension', 'timestamp-certificate-critical-extension'],
     ['key usage', 'timestamp-certificate-key-usage'], ['key usage encoding', 'timestamp-key-usage-encoding'],

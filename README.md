@@ -82,7 +82,9 @@ The [token chain vector](vectors/timestamp-token-chain.json) tests coverage at a
 
 The [validation time vector](vectors/classical-evidence-at-a-validation-time.json) applies the same rules to the RSA timestamp token and to the two Ed25519 checkpoint signatures of the external log. The RSA token alone counts until the tier B deadline or the end of its certificates, and after that only through a renewal in time. Each checkpoint signature is decided on its own.
 
-The [revoked certificate vector](vectors/timestamp-certificate-revoked.json) adds what the caller knows about revoked TSA certificates. If the revocation has a stated reason other than a compromise, earlier tokens stay valid. If the key is compromised or no reason is stated, a token counts only if another key had covered it before the limit. No CRL or OCSP response is read, and without such facts revocation is not checked.
+The [revoked certificate vector](vectors/timestamp-certificate-revoked.json) adds what the caller knows about revoked TSA certificates. With the stated reasons 0, 3, 4 and 5 earlier tokens stay valid. With any other reason, such as a compromise or `certificateHold`, or without one, a token counts only if another key had covered it before the limit. No CRL or OCSP response is read, and without such facts revocation is not checked. The [revocation key vector](vectors/timestamp-revocation-keys.json) tests which key such a fact is about, also if the certificate names another algorithm for it or one that the readers do not know. The [revocation fact form vector](vectors/revocation-fact-forms.json) tests how a fact is written in JSON.
+
+The [validation time form vector](vectors/validation-time-forms.json) tests that an example caller takes a validation time only in whole seconds of UTC with a year of four digits, such as `2027-01-01T00:00:00Z`, and otherwise gives `validation-time-form`. Only the caller for a log key that has ended has other rules for a missing time.
 
 The [signer certificate vector](vectors/timestamp-signer-certificate.json) tests that an ML-DSA-87 token is read only with the certificate that its signed attributes name. If a TSA key has two certificates, the unsigned one in the token can be exchanged without the key, and the token would then outlast its own certificate or its revocation.
 
@@ -153,7 +155,7 @@ Run with Node.js 24.15 or later and OpenSSL 3.x on `PATH`:
     npm run check
     npm test
 
-With Python 3, a second reader compares its results with fifty-seven of the vectors by the text of the draft:
+With Python 3, a second reader compares its results with sixty-one of the vectors by the text of the draft:
 
     python3 tools/second-reader/compare.py
 

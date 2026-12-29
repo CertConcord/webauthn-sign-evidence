@@ -1,8 +1,20 @@
 // Shared by the tests that evaluate each rule of a caller on its own; no reference module imports it.
 // It uses the functions that read tokens and records, and not the decision on a chain.
+import assert from 'node:assert/strict';
 import {readTokenRenewalRecord} from './covered-record.mjs';
-import {checkFixedToken, latestTime, withinValidity} from './fixed-timestamp-token.mjs';
+import {checkFixedToken, elements, latestTime, withinValidity} from './fixed-timestamp-token.mjs';
 import {revocationsAt} from './token-chain.mjs';
+
+// The result that a case states. The rule of the chain is a member of its own, which is there exactly for
+// token-chain. A case that does not state its result in this form is refused. The same rule is in
+// tools/second-reader/statements.py, which also checks the names.
+export function statedResult(item) {
+  const {expected, chainRule} = item, named = Object.hasOwn(item, 'chainRule');
+  const word = value => typeof value === 'string' && value !== '' && !value.includes(' ');
+  assert(word(expected) && named === (expected === 'token-chain') && (!named || word(chainRule)),
+    'No result in the form of the vector');
+  return named ? `${expected} ${chainRule}` : expected;
+}
 
 export const micros = text => BigInt(Date.parse(text)) * 1000n;
 export const attempt = read => {
@@ -12,7 +24,19 @@ export const attempt = read => {
     return undefined;
   }
 };
-export const spki = certificate => certificate.publicKey.export({type: 'spki', format: 'der'}).toString('hex');
+
+// The names of the key in a certificate that is read without an error: its bits and, for the two RSA
+// identifiers, its modulus. This does not use the comparison of the callers. Two certificates have the same
+// key if they have a name in common.
+export function keyNames({raw}) {
+  const [signed] = elements(elements(raw)[0].content);
+  const [,,,,, key] = elements(signed.content).filter(({tag}) => tag !== 0xa0);
+  const [algorithm, bits] = elements(key.content), names = ['bits ' + bits.content.toString('hex')];
+  if (/^06092a864886f70d0101(?:01|0a)/.test(algorithm.content.toString('hex')))
+    names.push('modulus ' + elements(elements(bits.content.subarray(1))[0].content)[0].content.toString('hex'));
+  return names;
+}
+export const haveOneKey = (names, others) => names.some(name => others.includes(name));
 
 // What the reading functions of the reference give for the evidence. A renewal record that they do
 // not read is undefined, and so is the root that it would name. A token that they refuse is null,
@@ -25,14 +49,14 @@ export function readChain({record, chain, lastRoot}) {
     const time = attempt(() => checkFixedToken(link.token, index === 0 ? record : link.record, roots[index])) ?? null;
     return time && {genTime: time.genTimeMicros, latest: latestTime(time), within: withinValidity(time),
       end: time.validity.map(({notAfter}) => notAfter).reduce((a, b) => a < b ? a : b),
-      certificate: time.signer.raw.toString('hex'), key: spki(time.signer)};
+      certificate: time.signer.raw.toString('hex'), key: keyNames(time.signer)};
   })};
 }
 
 // The facts that apply at the validation time, or undefined if one has a wrong form.
 export const factsAt = (validationTime, revocations) =>
   attempt(() => revocationsAt(validationTime, revocations))?.map(fact => ({limit: micros(fact.limit),
-    plain: fact.keepsEarlierTokens, certificate: fact.certificate.raw.toString('hex'), key: spki(fact.certificate)}));
+    plain: fact.keepsEarlierTokens, certificate: fact.certificate.raw.toString('hex'), key: keyNames(fact.certificate)}));
 
 // The rules for a chain in the order of the draft, each with whether it holds. The form of the facts is
 // not among them, because its place depends on the caller. A rule that needs what is not known is undefined.
@@ -60,7 +84,7 @@ export function chainRules({renewals, roots, tokens}, {chain, trusted}, validati
       ['token-after-revocation', given([token, facts], () => facts.every(({plain, certificate, limit}) =>
         !plain || certificate !== token.certificate || token.latest < limit))],
       ['not-renewed-before-revocation', given([token, facts, index + 1 < tokens.length ? tokens[index + 1] : 'none'],
-        (_, list, next) => list.every(({plain, key, limit}) => plain || key !== token.key || next?.latest < limit))],
+        (_, list, next) => list.every(({plain, key, limit}) => plain || !haveOneKey(key, token.key) || next?.latest < limit))],
     ]),
   ];
 }

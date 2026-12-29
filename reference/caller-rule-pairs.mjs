@@ -8,7 +8,7 @@ import {readCheckpointRecord, readOperationRecord} from './covered-record.mjs';
 import {withinValidity} from './fixed-timestamp-token.mjs';
 import {renewalContents} from './jws-signature.mjs';
 import {restoreSyntheticOuterEvidence} from './outer-evidence.mjs';
-import {attempt, chainRules, factsAt, failing, micros, readChain, spki} from './rules-alone.mjs';
+import {attempt, chainRules, factsAt, failing, haveOneKey, keyNames, micros, readChain} from './rules-alone.mjs';
 import {readFirst, rsaRootOf, snapshot} from './timed-callers.mjs';
 import {revocationInput} from './token-chain.mjs';
 
@@ -33,19 +33,21 @@ const chainOf = once(readChain);
 const operationOf = once(record => attempt(() => readOperationRecord(record)));
 const checkpointsOf = once(record => attempt(() => readCheckpointRecord(record)));
 const contentsOf = once(record => renewalContents(record, snapshot));
+export const partsOfFirst = (first, root) => ({root: root.raw, genTime: first.genTimeMicros, latest: first.latest,
+  within: withinValidity(first), certificate: first.signer.raw.toString('hex'), key: keyNames(first.signer),
+  ends: [first.signer, root].map(({validTo}) => micros(validTo))});
 const firstOf = once(name => {
-  const root = rsaRootOf(name), first = readFirst(restoreSyntheticOuterEvidence(snapshot), root);
-  return {root: root.raw, genTime: BigInt(first.genTime) * 1000n, latest: first.latest, within: withinValidity(first),
-    certificate: first.signer.raw.toString('hex'), key: spki(first.signer),
-    ends: [first.signer, root].map(({validTo}) => micros(validTo))};
+  const root = rsaRootOf(name);
+  return partsOfFirst(readFirst(restoreSyntheticOuterEvidence(snapshot), root), root);
 });
 
 // The rules of each caller in the order of the draft, each evaluated on its own. A rule that needs what is
 // not known is undefined. The rule for the revocation of the RSA token has its own name here.
 const rulesOf = {
-  rsaToken({rsaRoot}, {evidence, validationTime}, facts) {
-    const {root, genTime, latest, within, certificate, key, ends} = firstOf(rsaRoot), at = micros(validationTime);
-    const limits = facts?.filter(fact => !fact.plain && fact.key === key).map(({limit}) => limit) ?? [];
+  // A test can give the parts of another first token.
+  rsaToken({rsaRoot, parts = firstOf(rsaRoot)}, {evidence, validationTime}, facts) {
+    const {root, genTime, latest, within, certificate, key, ends} = parts, at = micros(validationTime);
+    const limits = facts?.filter(fact => !fact.plain && haveOneKey(fact.key, key)).map(({limit}) => limit) ?? [];
     const deadline = micros(timed.timestampDeadline);
     const rules = [['revocation-form', facts !== undefined], ['before-the-first-token', at >= genTime],
       ['first-token-outside-its-certificates', within],
@@ -77,6 +79,8 @@ const rulesOf = {
   },
 };
 const shown = names => (names[0] ?? 'counts').replace(/^rsa-/, '');
+// The result of a caller by these rules
+export const resultByRules = (caller, run, input, facts) => shown(failing(rulesOf[caller](run, input, facts)));
 
 const factsOf = once(revocations => once(validationTime => factsAt(validationTime, revocations)));
 const chain = ['no-token', 'renewal-record', 'token-not-covered', 'root-not-trusted', 'token-not-verified', 'outside-its-certificates',

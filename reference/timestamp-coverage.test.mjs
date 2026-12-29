@@ -78,6 +78,18 @@ test('only a record that all JSON parsers read alike covers the signature', asyn
     expected === 'covers'));
 });
 
+test('a record that changes between two reads cannot pass the check and be covered as another one', () => {
+  const [good, other] = ['operation', 'anotherContent'].map(name =>
+    chainInput(contentOf, {record: name, root: 'first', trusted: ['first'], chain: [{token: name}]}, {operation: snapshot}));
+  const validationTime = contentOf.cases.find(({id}) => id === 'another-content').validationTime;
+  let reads = 0;
+  const changing = {...other, get record() { return reads++ === 0 ? good.record : other.record; }};
+  assert.notDeepEqual(good.record, other.record);
+  assert.equal(operationSignatureAt(validationTime, other, undefined), 'content-not-covered');
+  assert.equal(operationSignatureAt(validationTime, changing, undefined), 'token-not-verified');
+  assert.equal(reads, 1);
+});
+
 test('a token covers the signature only with its public key and the signed content', async context => {
   const firstRoot = base64(contentOf.rootsDerBase64.first);
   for (const {id, validationTime, evidence, revocations, expected} of contentOf.cases)

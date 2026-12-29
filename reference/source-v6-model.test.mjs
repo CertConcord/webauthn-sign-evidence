@@ -45,8 +45,8 @@ test('invalid sparse matrix positions and shapes cannot imply support', () => {
     /matrix range exceeds/);
   assert.throws(() => decodeDraftSupportList([[-7], [-9], 0, 0]),
     /requires its Boolean/);
-  assert.throws(() => decodeDraftSupportList([[-7], [-9], true]),
-    /requires at least one range/);
+  for (const flag of [true, false])
+    assert.throws(() => decodeDraftSupportList([[-7], [-9], flag]), /requires at least one range/);
 });
 
 test('child self attestation fallback and historical PSCP format gate stay distinct', () => {

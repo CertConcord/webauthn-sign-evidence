@@ -30,7 +30,7 @@ export function* keyEndCombinations(vector, record) {
 // for each configuration and time.
 const decisions = new Map();
 function coverageOnce(proof, timeSource, validationTime, checked) {
-  const key = JSON.stringify([proof, timeSource, validationTime]);
+  const key = JSON.stringify([proof, timeSource, typeof validationTime, String(validationTime)]);
   if (!decisions.has(key)) {
     let decided;
     const result = coverage(proof, timeSource, validationTime, value => { decided = value; });

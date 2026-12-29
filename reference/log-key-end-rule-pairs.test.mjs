@@ -4,8 +4,8 @@ import {readFileSync} from 'node:fs';
 import test from 'node:test';
 import {readLogTimeRecord} from './covered-record.mjs';
 import {keyEndCombinations, keyEndEvidence, keyEndResult, recordsOf} from './log-key-end-combinations.mjs';
-import {configured, coveredBytes, holds, input, signatures, vector as logTime, verifierOf} from './log-time.mjs';
-import {attempt, chainRules, factsAt, failing, micros, readChain} from './rules-alone.mjs';
+import {configured, coveredBytes, holds, input, ruleOrder, signatures, vector as logTime, verifierOf} from './log-time.mjs';
+import {attempt, chainRules, factsAt, failing, micros, readChain, statedResult} from './rules-alone.mjs';
 
 const vector = JSON.parse(readFileSync(new URL('../vectors/log-key-end-rule-pairs.json', import.meta.url), 'utf8'));
 const digest = value => createHash('sha256').update(value).digest('hex');
@@ -19,9 +19,9 @@ const once = (read, name = key => key) => {
 
 // The conditions on the time of the checkpoint, each on its own, and the checkpoint that decides. A condition
 // that needs what is not known is undefined. A checkpoint of the Ed25519 log has no time.
-const conditionsOf = once(({log, validationTime}) => {
-  const {proof: name, timeSource} = vector.parts.logs[log], source = configured(timeSource);
-  const {covered, proof, policy} = input(name, validationTime);
+const conditionsOf = once(({proof: name, timeSource, validationTime, previousCheckpoint}) => {
+  const source = configured(timeSource);
+  const {covered, proof, policy} = input(name, validationTime, previousCheckpoint);
   const result = attempt(() => verifierOf(covered)(coveredBytes(covered), proof, policy));
   const inPrevious = result && result.index < result.previousSize;
   const stamp = inPrevious ? result.previousCheckpointTimestamp : result?.checkpointTimestamp;
@@ -44,7 +44,7 @@ const conditionsOf = once(({log, validationTime}) => {
 const chainOf = once(readChain, ({chain}) => chain), heldOf = once(record => attempt(() => readLogTimeRecord(record)), digest);
 const factsOf = once(revocations => once(validationTime => factsAt(validationTime, revocations)));
 function rulesOf(log, {evidence, validationTime}) {
-  const {end, key, time, note, rules} = conditionsOf({log, validationTime});
+  const {end, key, time, note, rules} = conditionsOf({...vector.parts.logs[log], validationTime});
   if (end === undefined) return rules;
   if (validationTime === undefined) return [...rules, ['no-validation-time', false]];
   if (micros(validationTime) <= micros(end)) return rules;
@@ -82,11 +82,25 @@ for (const {id, log, record, count, results, sha256} of vector.runs)
   });
 
 test('each case has the result that is written in it, and every result has a case', async context => {
-  for (const {id, log, evidence, validationTime, revocations, expected, chainRule} of vector.cases)
+  for (const item of vector.cases) {
+    const {id, log, evidence, validationTime, revocations} = item;
     await context.test(id, () => assert.equal(keyEndResult(vector, log, {validationTime,
-      evidence: evidence && keyEndEvidence(vector, evidence, revocations)}), [expected, ...(chainRule ? [chainRule] : [])].join(' ')));
-  assert.deepEqual([...new Set(vector.cases.map(({expected, chainRule}) => [expected, ...(chainRule ? [chainRule] : [])].join(' ')))].sort(),
+      evidence: evidence && keyEndEvidence(vector, evidence, revocations)}), statedResult(item)));
+  }
+  assert.deepEqual([...new Set(vector.cases.map(statedResult))].sort(),
     [...new Set(vector.runs.flatMap(({results}) => Object.keys(results)))].sort());
+});
+
+test('a case that does not state its result in the form of the vector is refused', () => {
+  assert.deepEqual([{expected: 'counts'}, {expected: 'token-chain', chainRule: 'no-token'}].map(statedResult),
+    ['counts', 'token-chain no-token']);
+  for (const item of [{}, {chainRule: 'no-token'}, {expected: null}, {expected: ['counts']},
+    {expected: 'token-chain no-token'}, {expected: 'token-chain no-token', chainRule: ''},
+    {expected: 'log-key-ended', chainRule: ''}, {expected: 'token-chain', chainRule: null},
+    {expected: 'token-chain', chainRule: undefined}, {expected: 'token-chain', chainRule: ['no-token']},
+    {expected: ''}, {expected: 'token-chain'}, {expected: 'counts', chainRule: 'no-token'},
+    {expected: 'token-chain', chainRule: 'no token'}])
+    assert.throws(() => statedResult(item), /No result in the form of the vector/, JSON.stringify(item));
 });
 
 test('a validation time of null stands for none, whatever call comes first', () => {
@@ -107,8 +121,64 @@ test('until the end of trust, and without one, the caller reads neither the evid
   assert.deepEqual(names, ['record']);
 });
 
-// The pairs that cannot fail together. Pairs of two conditions on the time are in the caller rule order vector,
-// and pairs of two rules of the chain in the test of the JWS combinations.
+// Each pair of two conditions on the time, with the vector and the case that has it. The JWS in the
+// Ed25519 log holds no public key, so its content never fits.
+const conditionPairs = [
+  ['not-a-time-source operator-not-independent', 'caller-rule-order', 'another-source-and-operator'],
+  ['not-a-time-source not-ml-dsa-87', 'caller-rule-order', 'another-source-and-ed25519'],
+  ['not-a-time-source accuracy-not-configured', 'caller-rule-order', 'another-source-and-no-accuracy'],
+  ['not-a-time-source accuracy-below-one-second', 'caller-rule-order', 'another-source-and-low-accuracy'],
+  ['not-a-time-source proof-refused', 'caller-rule-order', 'another-source-and-proof'],
+  ['not-a-time-source content-not-covered', 'caller-rule-order', 'another-source-and-content'],
+  ['not-a-time-source not-before-the-deadline', 'caller-rule-order', 'another-source-and-deadline'],
+  ['operator-not-independent not-ml-dsa-87', 'caller-rule-order', 'operator-and-ed25519'],
+  ['operator-not-independent accuracy-not-configured', 'caller-rule-order', 'operator-and-no-accuracy'],
+  ['operator-not-independent accuracy-below-one-second', 'caller-rule-order', 'operator-and-low-accuracy'],
+  ['operator-not-independent proof-refused', 'caller-rule-order', 'operator-and-proof'],
+  ['operator-not-independent content-not-covered', 'caller-rule-order', 'operator-and-content'],
+  ['operator-not-independent not-before-the-deadline', 'caller-rule-order', 'operator-and-deadline'],
+  ['not-ml-dsa-87 accuracy-not-configured', 'caller-rule-order', 'ed25519-and-no-accuracy'],
+  ['not-ml-dsa-87 accuracy-below-one-second', 'caller-rule-order', 'ed25519-and-low-accuracy'],
+  ['not-ml-dsa-87 proof-refused', 'caller-rule-order', 'ed25519-and-proof'],
+  ['not-ml-dsa-87 content-not-covered', 'log-time-coverage', 'ed25519-log'],
+  ['accuracy-not-configured proof-refused', 'caller-rule-order', 'no-accuracy-and-proof'],
+  ['accuracy-not-configured content-not-covered', 'caller-rule-order', 'no-accuracy-and-content'],
+  ['accuracy-below-one-second proof-refused', 'caller-rule-order', 'low-accuracy-and-proof'],
+  ['accuracy-below-one-second content-not-covered', 'caller-rule-order', 'low-accuracy-and-content'],
+  ['accuracy-below-one-second not-before-the-deadline', 'caller-rule-order', 'low-accuracy-and-deadline'],
+  ['proof-refused content-not-covered', 'caller-rule-order', 'proof-and-content'],
+  ['content-not-covered not-before-the-deadline', 'caller-rule-order', 'content-and-deadline'],
+];
+const neverConditions = [
+  // A checkpoint of the Ed25519 log and a refused proof have no time.
+  'not-ml-dsa-87 not-before-the-deadline', 'proof-refused not-before-the-deadline',
+  // An accuracy that is not configured has no value and gives no latest time.
+  'accuracy-not-configured accuracy-below-one-second', 'accuracy-not-configured not-before-the-deadline',
+];
+
+test('each pair of two conditions on the time has the case that is named for it, or cannot fail', async context => {
+  const every = conditions.flatMap((name, index) => conditions.slice(index + 1).map(later => `${name} ${later}`));
+  assert.deepEqual([...conditionPairs.map(([pair]) => pair), ...neverConditions].sort(), every.sort());
+  const files = {'caller-rule-order': ruleOrder.logTime, 'log-time-coverage': logTime.cases};
+  for (const [pair, file, id] of conditionPairs)
+    await context.test(`${pair}: ${file} ${id}`, () => {
+      const [item, ...others] = files[file].filter(one => one.id === id);
+      assert(item && others.length === 0);
+      const {proof, timeSource, verificationTime: validationTime, previousCheckpoint, expected} = item;
+      const fail = failing(conditionsOf({proof, timeSource, validationTime, previousCheckpoint}).rules);
+      assert.deepEqual([fail.slice(0, 2).join(' '), fail[0]], [pair, expected]);
+    });
+  // Neither a case nor a log of the runs shows a pair that is said to be impossible.
+  const inputs = [...Object.values(files).flat().filter(({timeSource}) => timeSource !== null).map(({verificationTime: validationTime, proof, timeSource, previousCheckpoint}) =>
+    ({proof, timeSource, validationTime, previousCheckpoint})), ...Object.values(vector.parts.logs)];
+  for (const input of inputs) {
+    const fail = failing(conditionsOf(input).rules);
+    for (const pair of neverConditions) assert(!pair.split(' ').every(name => fail.includes(name)), pair);
+  }
+});
+
+// The pairs that cannot fail together. Pairs of two conditions on the time have the test above, and pairs of
+// two rules of the chain that of the JWS combinations.
 const never = [
   // Without a validation time no later rule applies.
   ...['log-key-ended', ...evidenceRules, ...chain, LAST].map(later => ['no-validation-time', later]),

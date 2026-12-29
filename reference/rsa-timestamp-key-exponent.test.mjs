@@ -45,7 +45,7 @@ test('a response that anyone can make is refused, and the stored one is read', a
     await context.test(id, () => {
       const read = () => readRsaResponse({response: base64(responseDerBase64), request: base64(requestDerBase64),
         covered: base64(given.coveredBase64[covered]), root: base64(rootDerBase64)});
-      if (expected === 'read') assert.equal(read().genTime, Date.parse('2026-11-27T01:33:40Z'));
+      if (expected === 'read') assert.equal(read().genTimeMicros, BigInt(Date.parse('2026-11-27T01:33:40Z')) * 1000n);
       else assert.throws(read, {message: expected});
     });
 });

@@ -3,14 +3,16 @@ import {createHash} from 'node:crypto';
 import {readFileSync} from 'node:fs';
 import test from 'node:test';
 import {inspectSyntheticOperation} from './evidence.mjs';
+import {isBefore} from './fixed-timestamp-token.mjs';
 import {afterKeyEnd, evidenceBytes, keyEnd} from './log-key-end.mjs';
-import {chainInput} from './token-chain.mjs';
+import {chainInput, isValidationTime, revocationInput} from './token-chain.mjs';
 import {verifySyntheticLogKeyChange, verifySyntheticOlderLogProof,
   verifySyntheticOlderRecordLogProof, verifySyntheticRecordLogKeyChange} from './log-proof.mjs';
 
 const read = name => readFileSync(new URL('../vectors/' + name, import.meta.url));
 const vector = JSON.parse(read('log-record-older.json'));
 const ruleOrder = JSON.parse(read('caller-rule-order.json'));
+const storedRevocations = JSON.parse(read('stored-proof-revocations.json'));
 const operation = read('operation-evidence.json');
 const covered = {operation,
   jws: Buffer.from(JSON.parse(read('optional-jws.json')).compactAscii, 'ascii')};
@@ -71,7 +73,7 @@ function coverage(result, source) {
   if (source.accuracyMicros === undefined) return 'accuracy-not-configured';
   if (source.accuracyMicros < 1000000) return 'accuracy-below-one-second';
   const latest = BigInt(timeOf(result)) * 1000000n + BigInt(source.accuracyMicros);
-  return latest < BigInt(Date.parse(vector.classicalDeadline)) * 1000n ?
+  return isBefore(latest, vector.classicalDeadline) ?
     'counts' : 'not-before-the-deadline';
 }
 
@@ -91,29 +93,80 @@ for (const group of ['older', 'changes'])
   });
 
 // The same caller with a validation time. The end of trust is that of the key which signed
-// the time, and the checkpoint to be covered is the one that states it.
+// the time, and the checkpoint to be covered is the one that states it. A rule of the chain
+// follows the name token-chain.
 function coverageAt(item, name, result, sources, validationTime, bytes) {
   const key = {oldKey: 'old', newKey: 'new'}[name];
   const covers = coverage(result, sources[key]);
   if (covers !== 'counts') return covers;
   const {from, to} = item[name];
   const inFirst = result.acceptedSize !== undefined || result.index < result.previousSize;
-  const [rule] = afterKeyEnd({publicKeyRawHex: vector.keys[key].publicKeyRawHex,
+  return afterKeyEnd({publicKeyRawHex: vector.keys[key].publicKeyRawHex,
     time: BigInt(timeOf(result)) * 1000000n, note: base64(vector.notes[inFirst ? from : to])},
-  sources[key].trustedUntil, validationTime, bytes);
-  return rule;
+  sources[key].trustedUntil, validationTime, bytes).join(' ');
 }
+
+// The result for each key of a stored proof or a change of the log key. The proof is verified at the validation
+// time too, so the form of that time comes first.
+function decisions(item, sources, validationTime, evidence) {
+  const names = item.newKey ? ['oldKey', 'newKey'] : ['oldKey'];
+  const wrong = validationTime !== undefined && !isValidationTime(validationTime);
+  const result = wrong ? undefined : verifyCase(item, validationTime);
+  if (result) assert.deepEqual(Object.keys(result).filter(name => result[name] !== undefined), names);
+  return Object.fromEntries(names.map(name => [name, wrong ? 'validation-time-form' :
+    coverageAt(item, name, result[name], sources, validationTime, evidence)]));
+}
+
+test('a validation time of another form comes before the proof and the rules of each key', () => {
+  const refused = vector.older.find(({expected}) => expected === 'proof-refused');
+  assert.throws(() => decisions(refused, {old: null}, '2027-09-01T00:00:00Z'), {message: messages[refused.rule]});
+  for (const value of ['2027-09-01T00:00:00', null, '', []]) {
+    for (const item of [refused, vector.older[0]])
+      assert.deepEqual(decisions(item, {old: null}, value), {oldKey: 'validation-time-form'});
+    assert.deepEqual(decisions(vector.changes[0], {old: null, new: null}, value),
+      {oldKey: 'validation-time-form', newKey: 'validation-time-form'});
+  }
+});
 
 test('the end of trust is that of the key which signed the time', async context => {
   const items = new Map([...vector.older, ...vector.changes].map(item => [item.id, item]));
   for (const {id, use, sources, validationTime, evidence, expected} of keyEnd.stored)
     await context.test(id, () => {
-      const item = items.get(use);
-      const result = verifyCase(item, validationTime);
-      assert.deepEqual(Object.fromEntries(Object.keys(expected).map(name => [name,
-        coverageAt(item, name, result[name], sources, validationTime, evidenceBytes(evidence))])), expected);
-      assert.equal(result.newKey === undefined, expected.newKey === undefined);
+      assert.deepEqual(decisions(items.get(use), sources, validationTime, evidenceBytes(evidence)), expected);
     });
+});
+
+test('facts about certificates count only for a key whose trust has ended', async context => {
+  const withRecord = {...keyEnd, recordsBase64: {...keyEnd.recordsBase64, ...storedRevocations.recordsBase64}};
+  for (const {id, use, sources, validationTime, evidence, revocations, expected} of storedRevocations.stored)
+    await context.test(id, () => {
+      const given = {...chainInput(withRecord, evidence, {operation}), revocations: revocationInput(storedRevocations, revocations)};
+      assert.deepEqual(decisions(caseOf(use), sources, validationTime, given), expected);
+    });
+  for (const {id, use, proof, sources, validationTime, evidence, revocations, expected} of storedRevocations.storedEnd)
+    await context.test(id, () => {
+      const {oldKey, newKey, ...rest} = caseOf(use);
+      const item = {...rest, oldKey: {...oldKey, proof}, newKey: {...newKey, proof}};
+      const given = {...chainInput(ruleOrder, evidence, {}), revocations: revocationInput(storedRevocations, revocations)};
+      assert.deepEqual(decisions(item, sources, validationTime, given), expected);
+    });
+});
+
+test('until the end of trust in a key, and without one, neither the evidence nor the facts are read', () => {
+  const names = [], evidence = new Proxy({}, {get: (_, name) => { names.push(name); },
+    ownKeys: () => { names.push('all'); return []; }});
+  const [end, at] = ['2027-06-01T00:00:00Z', '2027-09-01T00:00:00Z'];
+  const source = trustedUntil => ({accuracyMicros: 1000000, operatorIndependent: true, trustedUntil});
+  const decide = (use, name, trustedUntil, validationTime) => {
+    const item = caseOf(use), key = {oldKey: 'old', newKey: 'new'}[name];
+    return coverageAt(item, name, verifyCase(item, validationTime)[name], {[key]: source(trustedUntil)}, validationTime, evidence);
+  };
+  for (const [use, name] of [['older-before', 'oldKey'], ['old-key-covers', 'oldKey'], ['new-key-covers', 'newKey']]) {
+    assert.deepEqual([decide(use, name, end, end), decide(use, name, undefined, at)], ['counts', 'counts'], use);
+    assert.deepEqual(names, []);
+    assert.equal(decide(use, name, end, at), 'time-record');
+    assert.deepEqual(names.splice(0), ['record']);
+  }
 });
 
 const caseOf = use => [...vector.older, ...vector.changes].find(({id}) => id === use);
@@ -138,9 +191,7 @@ test('the token covers the first checkpoint only if the tree of that checkpoint 
     await context.test(id, () => {
       const {oldKey, newKey, ...item} = caseOf(use);
       Object.assign(item, {oldKey: {...oldKey, proof}, newKey: {...newKey, proof}});
-      const result = verifyCase(item, validationTime);
-      assert.deepEqual(Object.fromEntries(Object.keys(expected).map(name => [name, coverageAt(item, name,
-        result[name], sources, validationTime, chainInput(ruleOrder, evidence, {}))])), expected);
+      assert.deepEqual(decisions(item, sources, validationTime, chainInput(ruleOrder, evidence, {})), expected);
     });
 });
 

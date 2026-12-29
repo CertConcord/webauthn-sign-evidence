@@ -371,13 +371,14 @@ function checkIdentifier(attributes, certificate, {issuer, serialNumber}) {
 }
 
 // RFC 3161 section 2.4.2: a fraction must not end in zero, and midnight is 000000 of
-// the next day. Date.parse moves an hour of 24 and a day such as February 30 forward, so
+// the next day. No token has a time in the year 0000. Date.parse moves an hour of 24 and a day such as February 30 forward, so
 // the result must give the same text again. A second of 60 is refused. A part below one
 // microsecond is rounded up, so the result is never earlier than the stated time.
 export function timeMicros(text) {
   const parts = /^(\d{4})(\d\d)(\d\d)(\d\d)(\d\d)(\d\d)(?:\.(\d*[1-9]))?Z$/.exec(text);
   assert(parts, 'genTime');
   const [, year, month, day, hour, minute, second, fraction = ''] = parts;
+  assert(year !== '0000', 'genTime');
   const whole = Date.parse(`${year}-${month}-${day}T${hour}:${minute}:${second}Z`);
   assert(Number.isSafeInteger(whole) && new Date(whole).toISOString() ===
     `${year}-${month}-${day}T${hour}:${minute}:${second}.000Z`, 'genTime');
@@ -419,8 +420,17 @@ export function latestTime({genTimeMicros, accuracyMicros}, policyAccuracyMicros
   return accuracy === null ? null : genTimeMicros + BigInt(accuracy);
 }
 
-export const isBefore = (latest, deadline) =>
-  latest !== null && latest < BigInt(Date.parse(deadline)) * 1000n;
+// A deadline or another stated time: UTC, such as 2026-12-02T00:00:00Z, with at most six digits
+// of a second. Any other text is an error of the caller, not a time that is read in some other way.
+export function utcMicros(text) {
+  const parts = typeof text === 'string' && /^(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d)(?:\.(\d{1,6}))?Z$/.exec(text);
+  const whole = parts ? Date.parse(`${parts[1]}Z`) : NaN;
+  if (Number.isNaN(whole) || new Date(whole).toISOString() !== `${parts[1]}.000Z`)
+    throw new TypeError('A time in UTC with at most six digits of a second is required');
+  return BigInt(whole) * 1000n + BigInt((parts[2] ?? '').padEnd(6, '0'));
+}
+
+export const isBefore = (latest, deadline) => latest !== null && latest < utcMicros(deadline);
 
 // Whether the token can only have been created while both of its certificates were valid:
 // genTime is not before notBefore, and the latest time is not after notAfter. RFC 5280
@@ -577,7 +587,6 @@ export function checkFixedToken(token, coveredBytes, anchorBytes) {
     'message imprint', () => imprintLimit(messageImprint));
   // Node's ascii decoder clears the high bit of each byte; latin1 keeps it.
   const text = genTime.content.toString('latin1');
-  assert(!text.startsWith('0000'), 'genTime');
   return {genTime: text, genTimeMicros: timeMicros(text),
     accuracyMicros: hasAccuracy ? statedAccuracy(accuracy) : null,
     signer, validity: [signerForm.validity, rootForm.validity]};

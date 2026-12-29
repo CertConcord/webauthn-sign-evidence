@@ -226,6 +226,21 @@ assert.deepEqual([revokedTokens.chains, revokedTokens.firstToken, revokedTokens.
   .map(list => new Set(list.map(item => item.id)).size), [79, 23, 3]);
 for (const rule of Object.keys(revokedTokens.rules))
   assert(revokedTokens.chains.some(item => item.expected === rule));
+const revocationKeys = json('vectors/timestamp-revocation-keys.json');
+assert.deepEqual([revocationKeys.issuedByTsa, revocationKeys.timesAreSynthetic, revocationKeys.signaturesMadeForThisVector], [false, true, false]);
+assert.deepEqual([revocationKeys.chains, revocationKeys.firstToken, revocationKeys.checkpoints, revocationKeys.keyEnd]
+  .map(list => new Set(list.map(item => item.id)).size), [80, 82, 3, 4]);
+for (const rule of Object.keys(revocationKeys.rules))
+  assert([...revocationKeys.chains, ...revocationKeys.firstToken].some(item => item.expected === rule));
+const storedRevocations = json('vectors/stored-proof-revocations.json');
+assert.deepEqual([storedRevocations.issuedByTsa, storedRevocations.timesAreSynthetic, storedRevocations.signaturesMadeForThisVector], [false, true, false]);
+assert.deepEqual([storedRevocations.stored, storedRevocations.storedEnd].map(list => new Set(list.map(item => item.id)).size), [22, 3]);
+const factForms = json('vectors/revocation-fact-forms.json');
+assert.deepEqual([factForms.issuedByTsa, factForms.timesAreSynthetic, factForms.signaturesMadeForThisVector], [false, true, false]);
+assert.equal(new Set(factForms.cases.map(item => item.id)).size, 21);
+const timeForms = json('vectors/validation-time-forms.json');
+assert.deepEqual([timeForms.issuedByTsa, timeForms.timesAreSynthetic, timeForms.signaturesMadeForThisVector], [false, true, false]);
+assert.deepEqual([timeForms.cases, timeForms.facts].map(list => new Set(list.map(item => item.id)).size), [78, 9]);
 const signerCertificate = json('vectors/timestamp-signer-certificate.json');
 assert.deepEqual([signerCertificate.issuedByTsa, signerCertificate.timesAreSynthetic], [false, true]);
 assert.deepEqual([signerCertificate.cases, signerCertificate.chains]

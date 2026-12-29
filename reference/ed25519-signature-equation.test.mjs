@@ -95,7 +95,7 @@ test('only the check of the key refuses the identity as a key', async context =>
   const text = [header, payload, forAnyMessage.toString('base64url')].join('.');
   const held = Buffer.from(JSON.stringify({...snapshot, compactJwsBase64: Buffer.from(text).toString('base64')}));
   const calls = {
-    jws: publicKey => jwsSignatureAt({snapshot: held, jwsKey: spki(publicKey)}),
+    jws: publicKey => jwsSignatureAt({snapshot: held, jwsKey: spki(publicKey), validationTime: '2026-12-15T00:00:00Z'}),
     operation: publicKey => operationWith(publicKey, Buffer.from('any message'), forAnyMessage),
     checkpoints: publicKey => proofWith(publicKey, () => forAnyMessage, () => forAnyMessage),
   };

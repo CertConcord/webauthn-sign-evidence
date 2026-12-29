@@ -6,12 +6,12 @@ import {X509Certificate, createHash} from 'node:crypto';
 import {readFileSync} from 'node:fs';
 import {readCheckpointRecord, readCoveredRecord, readOperationRecord} from './covered-record.mjs';
 import {inspectSyntheticOperation} from './evidence.mjs';
-import {isBefore, withinValidity} from './fixed-timestamp-token.mjs';
+import {isBefore, utcMicros, withinValidity} from './fixed-timestamp-token.mjs';
 import {renewalContents} from './jws-signature.mjs';
 import {restoreSyntheticLogProofArtifact, verifySyntheticTiledLogProof} from './log-proof.mjs';
 import {restoreSyntheticOuterEvidence} from './outer-evidence.mjs';
 import {readRsaResponse} from './rsa-timestamp-response.mjs';
-import {isAfterRevocation, renewalLimits, revocationsAt, tokenChain} from './token-chain.mjs';
+import {isAfterRevocation, isValidationTime, renewalLimits, revocationsAt, tokenChain, withRecord} from './token-chain.mjs';
 
 const read = name => readFileSync(new URL('../vectors/' + name, import.meta.url));
 const load = name => JSON.parse(read(name));
@@ -32,9 +32,11 @@ export const readFirst = (outer, root = rsaRoot) => readRsaResponse({
   covered: Buffer.from(outer.compactJwsBytes()), root: root.raw});
 
 // Until the deadline and the end of both RSA certificates the token needs no renewal.
-export const needsNoRenewal = (time, deadline, certificates) => time < Date.parse(deadline) &&
+export const needsNoRenewal = (time, deadline, certificates) => BigInt(time) * 1000n < utcMicros(deadline) &&
   certificates.every(({validTo}) => time <= Date.parse(validTo));
-export const earliest = dates => dates.reduce((a, b) => Date.parse(b) < Date.parse(a) ? b : a);
+export const earliest = times => times.reduce((a, b) => utcMicros(b) < utcMicros(a) ? b : a);
+// The end of a certificate, which node gives in another form, as a stated time.
+export const endOf = ({validTo}) => new Date(validTo).toISOString();
 
 // Example caller with a validation time. The RSA token alone counts while it needs no
 // renewal. A caller that gives a chain gets the decision on the whole chain at any time.
@@ -43,6 +45,7 @@ export const earliest = dates => dates.reduce((a, b) => Date.parse(b) < Date.par
 // another outer snapshot that the caller holds.
 export function firstTokenAt(validationTime, evidence, deadline = timed.timestampDeadline, revocations,
   root = rsaRoot, read = readFirst, stored = snapshot) {
+  if (!isValidationTime(validationTime)) return 'validation-time-form';
   let facts;
   try {
     facts = revocationsAt(validationTime, revocations);
@@ -53,19 +56,20 @@ export function firstTokenAt(validationTime, evidence, deadline = timed.timestam
   const first = read(outer, root);
   const time = Date.parse(validationTime);
   const certificates = [first.signer, root];
-  if (time < first.genTime) return 'before-the-first-token';
+  if (BigInt(time) * 1000n < first.genTimeMicros) return 'before-the-first-token';
   if (!withinValidity(first)) return 'first-token-outside-its-certificates';
   if (isAfterRevocation(facts, first.signer, first.latest)) return 'token-after-revocation';
   const limits = renewalLimits(facts, first.signer);
   if (evidence === undefined)
     return limits.length === 0 && needsNoRenewal(time, deadline, certificates) ? 'counts' : 'no-renewal';
-  const held = renewalContents(evidence.record, stored);
+  const record = evidence.record;  // Read once, so that the record checked here is the one that the chain covers.
+  const held = renewalContents(record, stored);
   if (!held.snapshot?.equals(stored)) return 'snapshot-not-covered';
   if (!held.root?.equals(root.raw)) return 'root-not-covered';
-  const chain = tokenChain({...evidence, validationTime, revocations,
-    deadline: earliest([deadline, ...limits, ...certificates.map(({validTo}) => validTo)])});
+  const chain = tokenChain({...withRecord(evidence, record), validationTime, revocations,
+    deadline: earliest([deadline, ...limits, ...certificates.map(endOf)])});
   if (chain.result !== 'counts') return chain.result;
-  return chain.latest < BigInt(first.genTime) * 1000n ? 'earlier-than-the-first-token' : 'counts';
+  return chain.latest < first.genTimeMicros ? 'earlier-than-the-first-token' : 'counts';
 }
 
 export const operation = read('operation-evidence.json');
@@ -100,9 +104,11 @@ export function holdsTheSignature(bytes) {
 // Example caller with a validation time. The signature has no time of its own, so without
 // evidence it never counts.
 export function operationSignatureAt(validationTime, evidence, revocations) {
+  if (!isValidationTime(validationTime)) return 'validation-time-form';
   if (evidence === undefined) return 'no-coverage';
-  if (!holdsTheSignature(evidence.record)) return 'content-not-covered';
-  return tokenChain({...evidence, validationTime, revocations, deadline: operationDeadline}).result;
+  const record = evidence.record;  // Read once, so that the record checked here is the one that the chain covers.
+  if (!holdsTheSignature(record)) return 'content-not-covered';
+  return tokenChain({...withRecord(evidence, record), validationTime, revocations, deadline: operationDeadline}).result;
 }
 
 const policy = load('log-test-policy.json');
@@ -122,14 +128,16 @@ export const verified = {
 // Example caller with a validation time, for one listed signature and the chain of tokens
 // that the caller gives for it. The two signatures can have the same chain or one each.
 export function countsAt({noteSha256}, evidence, validationTime) {
+  if (!isValidationTime(validationTime)) return 'validation-time-form';
   if (evidence === undefined) return 'no-coverage';
+  const record = evidence.record;  // Read once, so that the record checked here is the one that the chain covers.
   let held;
   try {
-    held = readCheckpointRecord(evidence.record);
+    held = readCheckpointRecord(record);
   } catch {
     return 'checkpoint-record';
   }
   if (held.publicKeyRawHex !== policy.publicKeyRawHex) return 'log-key-not-covered';
   if (!held.notes.some(note => digest('sha256', note) === noteSha256)) return 'checkpoint-not-covered';
-  return tokenChain({...evidence, deadline: timed.checkpointDeadline, validationTime}).result;
+  return tokenChain({...withRecord(evidence, record), deadline: timed.checkpointDeadline, validationTime}).result;
 }

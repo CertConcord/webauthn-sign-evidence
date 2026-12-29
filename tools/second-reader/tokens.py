@@ -38,6 +38,8 @@ ALGORITHM = oid('300b') + ML_DSA_87
 PUBLIC_KEY = oid('30820a32') + ALGORITHM + oid('03820a2100')
 RSA_SIGNING = oid('300d06092a864886f70d01010b0500')
 RSA_KEY = oid('300d06092a864886f70d0101010500')
+# rsaEncryption and id-RSASSA-PSS
+RSA_IDENTIFIERS = oid('06092a864886f70d010101'), oid('06092a864886f70d01010a')
 EPOCH = datetime.datetime(1970, 1, 1)
 NULL = b'\x05\x00'
 SHA256, SHA384, SHA3_256, SHA3_384, SHA3_512, SHAKE128, SHAKE256 = (
@@ -288,6 +290,27 @@ def public_key(raw, reason, rsa):
     modulus, exponent = (whole_number(number, reason) for _, number, _ in numbers)
     need(exponent % 2 == 1 and 3 <= exponent < modulus, reason)
     return held[1][1:]
+
+
+def revocation_key(raw):
+    """The key in a certificate of a fact or a token: its bit string, and the modulus of an RSA key."""
+    signed = elements(only(raw, SEQUENCE, 'certificate'))[0]
+    fields = [field for field in elements(signed[1]) if field[0] != 0xa0]
+    algorithm, key = elements(only(fields[5][2], SEQUENCE, 'certificate'))
+    need((algorithm[0], key[0]) == (SEQUENCE, BITS) and key[1] and key[1][0] < 8, 'certificate')
+    identifier, *parameters = elements(algorithm[1])
+    object_identifier(identifier, 'certificate')
+    need(len(parameters) < 2, 'certificate')
+    if identifier[2] == ML_DSA_87:
+        need(len(key[1]) == 2593 and key[1][0] == 0, 'certificate')
+    if identifier[2] not in RSA_IDENTIFIERS:
+        return key[1], None
+    need(key[1][0] == 0, 'certificate')
+    numbers = elements(only(key[1][1:], SEQUENCE, 'certificate'))
+    need(tags(numbers) == [INTEGER, INTEGER], 'certificate')
+    modulus, exponent = (whole_number(number, 'certificate') for _, number, _ in numbers)
+    need(modulus > 0 and exponent > 0, 'certificate')
+    return key[1], modulus
 
 
 def token_certificate(raw, reason, rsa=False):
@@ -548,7 +571,13 @@ def within_validity(result, policy_accuracy=None):
 
 
 def micros(text):
-    """A time such as 2026-12-02T00:00:00Z in microseconds since 1970."""
+    """A time in whole seconds of UTC such as 2026-12-02T00:00:00Z, with a year of four digits, in
+    microseconds since 1970. Anything else, also what is no text, is a ValueError and no refusal."""
+    if not isinstance(text, str) or not re.fullmatch('[0-9]{4}-[0-9]{2}-[0-9]{2}T([0-9]{2}:){2}[0-9]{2}Z', text):
+        raise ValueError(f'not a time in whole seconds of UTC: {text!r}')
+    if text.startswith('0000'):
+        # Python has no year 0000: it is a leap year, 400 years or 146097 days before 0400.
+        return micros('0400' + text[4:]) - 146097 * 86400 * 1000000
     time = datetime.datetime.strptime(text, '%Y-%m-%dT%H:%M:%SZ')
     return (time - EPOCH) // datetime.timedelta(microseconds=1)
 

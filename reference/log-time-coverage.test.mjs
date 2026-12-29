@@ -6,7 +6,7 @@ import {readOperationRecord} from './covered-record.mjs';
 import {evidenceBytes, keyEnd} from './log-key-end.mjs';
 import {syntheticJwsLogEntry, syntheticRecordLogEntry, verifySyntheticRecordLogProof,
   verifySyntheticTiledLogProof} from './log-proof.mjs';
-import {configured, coverage, coverageAt, coveredBytes, holds, input, ruleOrder, signatures, vector,
+import {configured, contents, coverage, coverageAt, coveredBytes, holds, input, ruleOrder, signatures, vector,
   verifierOf} from './log-time.mjs';
 
 const read = name => readFileSync(new URL('../vectors/' + name, import.meta.url));
@@ -95,6 +95,23 @@ test('the entry of a record is not the entry of a JWS with the same bytes', () =
   const ordinary = input('ordinary');
   assert.throws(() => verifySyntheticTiledLogProof(operation, ordinary.proof, ordinary.policy),
     {message});
+});
+
+test('only the bytes of the JWS itself hold its signature and content, and no JWS holds its key', () => {
+  const bytes = coveredBytes('jws'), {signatureHash, contentHex} = signatures.jws;
+  const {signature, ...others} = contents('jws', bytes);
+  assert.equal(sha256(signature), signatureHash);
+  assert.deepEqual(others, {contentHex});
+  assert.equal(holds('jws', signatures.jws, bytes), false);
+  assert.equal(holds('jws', {signatureHash, contentHex}, bytes), false);
+  // Without its highest bit each of these bytes is the one of the JWS.
+  for (const place of bytes.keys()) {
+    const changed = Buffer.from(bytes);
+    changed[place] |= 0x80;
+    assert.throws(() => contents('jws', changed), TypeError, `high bit in byte ${place}`);
+  }
+  for (const end of ['.', '.x', '=', '==', '\n', ' '])
+    assert.throws(() => contents('jws', Buffer.concat([bytes, Buffer.from(end)])), TypeError, JSON.stringify(end));
 });
 
 test('a record has 1 to 131072 bytes and is copied', () => {

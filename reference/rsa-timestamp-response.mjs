@@ -163,6 +163,6 @@ export function readRsaResponse({response, request, covered, root}) {
   must(askedImprint.raw.equals(imprint.raw), 'request-imprint');
   must(!askedNonce || nonce && askedNonce.raw.equals(nonce.raw), 'request-nonce');
   must(!askedPolicy || askedPolicy.raw.equals(policy.raw), 'request-policy');
-  return {signer, signature: signature.content, genTime: Number(micros / 1000n),
+  return {signer, signature: signature.content,
     genTimeMicros: micros, accuracyMicros: 1000000n, latest: micros + 1000000n, validity};
 }

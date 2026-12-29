@@ -1,7 +1,8 @@
 // Shared by the tests that decide on chains of timestamp tokens; no reference module imports it.
+import assert from 'node:assert/strict';
 import {X509Certificate} from 'node:crypto';
 import {readTokenRenewalRecord} from './covered-record.mjs';
-import {checkFixedToken, isBefore, latestTime, limits, withinValidity} from './fixed-timestamp-token.mjs';
+import {checkFixedToken, elements, integer, isBefore, latestTime, limits, objectIdentifier, open, withinValidity} from './fixed-timestamp-token.mjs';
 
 // Example decision on a chain of ML-DSA-87 timestamp tokens. The first token covers the
 // record. Each later token covers a renewal record with the token before it and the root of
@@ -13,9 +14,17 @@ import {checkFixedToken, isBefore, latestTime, limits, withinValidity} from './f
 // true if the chain stops at a token whose first failing rule is a limit of the reader. It is no
 // result: the token can be valid or false, and nothing counts because of it.
 export function tokenChain(input) {
+  // Read once, and before anything else of the input.
+  const {validationTime} = input;
+  if (!isValidationTime(validationTime))
+    return {result: 'validation-time-form', latest: undefined, unread: false};
   const seen = {};
-  return {result: decide(input, seen), latest: seen.latest, unread: seen.unread === true};
+  return {result: decide(input, validationTime, seen), latest: seen.latest, unread: seen.unread === true};
 }
+
+// The evidence with a record that the caller has read, which is not read a second time.
+export const withRecord = (evidence, record) => ({...Object.fromEntries(Object.keys(evidence)
+  .filter(name => name !== 'record').map(name => [name, evidence[name]])), record});
 
 // The input of tokenChain from the evidence of a case: names of tokens, records and roots in
 // a vector. named has the bytes of the records that other files hold.
@@ -36,19 +45,57 @@ export const revocationInput = (vector, facts) => !Array.isArray(facts) ? facts 
     {...fact, certificate: Buffer.from(vector.certificatesDerBase64[fact.certificate], 'base64')});
 
 const factMembers = ['certificate', 'revokedAt', 'reason', 'invalidityDate'];
-const keyOf = certificate => certificate.publicKey.export({type: 'spki', format: 'der'});
+const ML_DSA_87 = '608648016503040313', RSA_KEYS = ['2a864886f70d010101', '2a864886f70d01010a'];
+
+// The public key in a certificate, read from its bytes, because Node.js cannot use every key that a
+// revoked certificate can have: all its bits and, for rsaEncryption and id-RSASSA-PSS, the modulus.
+// It throws for a key of ML-DSA-87 or RSA that does not have the form of its algorithm. For every key the
+// algorithm is an identifier and at most one element, and at most seven bits are unused.
+function keyOf(certificate) {
+  const [{content}] = elements(certificate), [signed] = elements(content), fields = elements(signed.content);
+  const [algorithm, {content: bits}] = open(fields[fields[0].tag === 0xa0 ? 6 : 5], 0x30, 0x03);
+  const [identifier, ...parameters] = elements(algorithm.content);
+  objectIdentifier(identifier);
+  assert(parameters.length <= 1 && bits[0] <= 7);
+  const name = identifier.content.toString('hex');
+  if (name === ML_DSA_87) assert(bits[0] === 0 && bits.length === 1 + 2592);
+  if (!RSA_KEYS.includes(name)) return {bits};
+  assert.equal(bits[0], 0);
+  const [list] = open({content: bits.subarray(1)}, 0x30), numbers = open(list, 0x02, 0x02);
+  assert(numbers.every(number => integer(number) > 0n));
+  return {bits, modulus: numbers[0].content};
+}
+
+// Equal bits are one key under any identifier. The factors of an RSA modulus give the private key for
+// every exponent that has one, so the exponent does not matter.
+const sameKey = (key, other) => key.bits.equals(other.bits) ||
+  key.modulus !== undefined && other.modulus !== undefined && key.modulus.equals(other.modulus);
+
 // A time such as 2026-12-02T00:00:00Z, with a year of four digits. Such texts sort by time.
 function wholeSecond(text) {
-  if (text.length !== 20 || new Date(text).toISOString() !== text.replace('Z', '.000Z'))
+  if (typeof text !== 'string' || text.length !== 20 || new Date(text).toISOString() !== text.replace('Z', '.000Z'))
     throw new TypeError('A time in whole seconds of UTC is required');
   return text;
+}
+
+// A validation time has this form too. Every caller checks it before its other rules.
+export function isValidationTime(value) {
+  try {
+    wholeSecond(value);
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 // The facts that apply at the validation time. A fact has the DER certificate, the time of
 // its revocation and, if known, the reason code and the invalidity date of RFC 5280. Its limit
 // is the earlier of the two times. The caller answers for the facts: no CRL or OCSP
-// response is read here. Another form throws.
+// response is read here. Another form throws, and so does a validation time of another form,
+// also without any fact: no fact could be compared with it.
 export function revocationsAt(validationTime, facts = []) {
+  if (!isValidationTime(validationTime))
+    throw new TypeError('The validation time of the revocations is not in whole seconds of UTC');
   return facts.map(fact => {
     if (Object.keys(fact).some(name => !factMembers.includes(name)))
       throw new TypeError('Unknown member of a revocation');
@@ -59,7 +106,7 @@ export function revocationsAt(validationTime, facts = []) {
     if (reason !== undefined && ![0, 1, 2, 3, 4, 5, 6, 9, 10].includes(reason))
       throw new TypeError('Not the reason code of a revocation');
     const limits = [revokedAt, ...(invalidityDate === undefined ? [] : [invalidityDate])].map(wholeSecond);
-    return {certificate, limit: limits.sort()[0], keepsEarlierTokens: [0, 3, 4, 5].includes(reason)};
+    return {certificate, key: keyOf(certificate.raw), limit: limits.sort()[0], keepsEarlierTokens: [0, 3, 4, 5].includes(reason)};
   }).filter(({limit}) => Date.parse(limit) <= Date.parse(validationTime));
 }
 
@@ -71,9 +118,9 @@ export const isAfterRevocation = (facts, signer, latest) => facts.some(fact =>
 // With any other reason, or none, every token under the same key needs a renewal before each
 // of these limits, whichever certificate it names.
 export const renewalLimits = (facts, signer) => facts.filter(fact =>
-  !fact.keepsEarlierTokens && keyOf(fact.certificate).equals(keyOf(signer))).map(({limit}) => limit);
+  !fact.keepsEarlierTokens && sameKey(fact.key, keyOf(signer.raw))).map(({limit}) => limit);
 
-function decide({record, chain, lastRoot, trusted, deadline, validationTime, revocations}, seen) {
+function decide({record, chain, lastRoot, trusted, deadline, revocations}, validationTime, seen) {
   let facts;
   try {
     facts = revocationsAt(validationTime, revocations);
@@ -81,20 +128,23 @@ function decide({record, chain, lastRoot, trusted, deadline, validationTime, rev
     return 'revocation-form';
   }
   if (chain.length === 0) return 'no-token';
+  // A link is read once: its record names the root and is what its token covers.
+  const links = chain.map(link => link && {token: link.token, record: link.record});
   let renewals;
   try {
-    renewals = chain.slice(1).map(link => readTokenRenewalRecord(link.record));
+    renewals = links.slice(1).map(link => readTokenRenewalRecord(link.record));
   } catch {
     return 'renewal-record';
   }
-  if (!renewals.every(({token}, index) => token.equals(chain[index].token)))
+  if (!renewals.every(({token}, index) => token.equals(links[index].token)))
     return 'token-not-covered';
   const roots = [...renewals.map(renewal => renewal.root), lastRoot];
-  if (!roots.every(named => trusted.some(anchor => anchor.equals(named))))
+  const anchors = trusted.slice();  // Each anchor is read once, for all roots.
+  if (!roots.every(named => anchors.some(anchor => anchor.equals(named))))
     return 'root-not-trusted';
   let previous;
   const times = [];
-  for (const [index, {token, record: covered}] of chain.entries()) {
+  for (const [index, {token, record: covered}] of links.entries()) {
     let time;
     try {
       time = checkFixedToken(token, index === 0 ? record : covered, roots[index]);

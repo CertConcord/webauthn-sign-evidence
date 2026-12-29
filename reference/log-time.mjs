@@ -4,8 +4,11 @@ import {createHash, createPublicKey, verify} from 'node:crypto';
 import {readFileSync} from 'node:fs';
 import {readOperationRecord} from './covered-record.mjs';
 import {inspectSyntheticOperation} from './evidence.mjs';
+import {utcMicros} from './fixed-timestamp-token.mjs';
+import {readJws} from './jws-signature.mjs';
 import {afterKeyEnd} from './log-key-end.mjs';
 import {restoreSyntheticLogProofArtifact, verifySyntheticRecordLogProof, verifySyntheticTiledLogProof} from './log-proof.mjs';
+import {isValidationTime} from './token-chain.mjs';
 
 const read = name => readFileSync(new URL('../vectors/' + name, import.meta.url));
 const load = name => JSON.parse(read(name));
@@ -17,7 +20,6 @@ const jws = load('optional-jws.json');
 const external = load('log-test-policy.json');
 const base64 = value => Buffer.from(value, 'base64');
 const sha256 = value => createHash('sha256').update(value).digest('hex');
-const micros = text => BigInt(Date.parse(text)) * 1000n;
 
 const noPolicy = {requireAttestation: false, requireUserPresence: false,
   requireUserVerification: false, requireAssociatedWebAuthnResult: false};
@@ -63,13 +65,12 @@ export function input(name, verificationTime = vector.verificationTime, previous
       previousCheckpointNoteBytes: base64(item.previousCheckpointBase64)}};
 }
 
-// What the covered bytes hold. A compact JWS holds its signing input and its signature.
+// What the covered bytes hold. A compact JWS holds its signing input and its signature, but no key.
 export function contents(name, bytes) {
   if (name === 'signatureOnly') return {signature: bytes};
   if (name === 'jws') {
-    const [header, payload, signature] = bytes.toString('ascii').split('.');
-    return {signature: Buffer.from(signature, 'base64url'),
-      contentHex: Buffer.from(`${header}.${payload}`, 'ascii').toString('hex')};
+    const {signature, signingInput} = readJws(bytes);
+    return {signature, contentHex: signingInput.toString('hex')};
   }
   const {signature, publicKey, content} = readOperationRecord(bytes);
   return {signature, keyHex: publicKey.toString('hex'), contentHex: content.toString('hex')};
@@ -84,7 +85,7 @@ export function holds(name, {signatureHash, keyHex, contentHex}, bytes = covered
   } catch {
     return false;
   }
-  return sha256(found.signature) === signatureHash && found.keyHex === keyHex &&
+  return sha256(found.signature) === signatureHash && found.keyHex !== undefined && found.keyHex === keyHex &&
     found.contentHex === contentHex;
 }
 
@@ -95,6 +96,8 @@ export const verifierOf = covered =>
 // clock of that log, and it alone can know whether the operator is independent. The caller
 // reports to checked, if given, the key, note and time that decided.
 export function coverage(proofName, timeSource, verificationTime, checked, previousCheckpoint) {
+  // Without a time, input takes that of the vector.
+  if (verificationTime !== undefined && !isValidationTime(verificationTime)) return 'validation-time-form';
   const {covered, proof, policy} = input(proofName, verificationTime, previousCheckpoint);
   if (timeSource === null || timeSource.publicKeyRawHex !== policy.publicKeyRawHex)
     return 'not-a-time-source';
@@ -115,7 +118,7 @@ export function coverage(proofName, timeSource, verificationTime, checked, previ
   checked?.({publicKeyRawHex: policy.publicKeyRawHex, time: BigInt(time) * 1000000n,
     note: inPrevious ? policy.previousCheckpointNoteBytes : proof.checkpointNoteBytes});
   const latest = BigInt(time) * 1000000n + BigInt(timeSource.accuracyMicros);
-  return latest < micros(vector.classicalDeadline) ? 'counts' : 'not-before-the-deadline';
+  return latest < utcMicros(vector.classicalDeadline) ? 'counts' : 'not-before-the-deadline';
 }
 export const configured = source => source && {...source,
   publicKeyRawHex: (vector.keys[source.key] ?? external).publicKeyRawHex};
@@ -124,6 +127,7 @@ export const configured = source => source && {...source,
 // the relying party for the end of its trust in the log key. No token makes good a failed
 // condition above. A test can give a function that keeps the results of coverage.
 export function coverageAt(proofName, timeSource, validationTime, evidence, conditions = coverage) {
+  // The conditions use this time too, and coverage checks its form before all of them.
   let decided;
   const result = conditions(proofName, timeSource, validationTime, value => { decided = value; });
   if (result !== 'counts') return [result];

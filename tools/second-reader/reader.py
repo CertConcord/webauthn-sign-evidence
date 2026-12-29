@@ -536,6 +536,7 @@ def supported_pairs(value):
         return every
     need(type(rest[0]) is bool, 'matrix flag')
     supported, listed = rest.pop(0), set()
+    need(rest, 'matrix range')  # As the reference: at least one range after the Boolean.
 
     def index_range(size):
         need(rest and is_integer(rest[0]) and 0 <= rest[0] < size, 'matrix index')
