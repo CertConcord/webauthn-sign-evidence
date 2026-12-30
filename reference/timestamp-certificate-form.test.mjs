@@ -114,3 +114,12 @@ test('the helper of the second reader answers after a key that it cannot read', 
   assert.deepEqual([status, stdout.trim().split(/\r?\n/)],
     [0, ['true', 'false', 'true', 'false', 'false', 'true']]);
 });
+
+test('the attributes of one set in a name are in the order of DER', () => {
+  const item = vector.roots.find(({id}) => id === 'issuer-with-two-attributes-in-one-set');
+  const common = '300806035504030c0161', organization = '3008060355040a0c0162';
+  const reversed = item.changes.map(change => ({...change,
+    insertHex: change.insertHex.replace(new RegExp(common + organization), organization + common)}));
+  assert.notDeepEqual(reversed, item.changes);
+  refused(() => checkFixedToken(token, operation, changed(reversed)), 'root-form');
+});

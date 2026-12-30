@@ -10,9 +10,13 @@ const notTooLong = (value, name) => {
 };
 const algorithms = (value, name) => {
   if (Array.isArray(value)) notTooLong(value, name);
-  if (!Array.isArray(value) || value.length === 0 ||
-      value.some(item => !isAlgorithm(item)))
+  const refuse = () => {
     throw new TypeError(`${name} must be a nonempty signed 32-bit algorithm array`);
+  };
+  if (!Array.isArray(value) || value.length === 0) refuse();
+  // By index, as a hole is a missing element, which some methods skip.
+  for (let at = 0; at < value.length; at++)
+    if (!isAlgorithm(value[at])) refuse();
   return value;
 };
 

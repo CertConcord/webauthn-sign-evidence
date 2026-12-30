@@ -14,6 +14,7 @@ SHA256 = oid('0609608648016503040201')
 NULL = oid('0500')
 RSA = oid('06092a864886f70d010101') + NULL
 SIGNING_CERTIFICATE = oid('2a864886f70d010910020c')
+SIGNING_CERTIFICATE_V2 = oid('2a864886f70d010910022f')
 GENERALIZED_TIME, BOOLEAN, CONTEXT_0 = 0x18, 0x01, 0xa0
 
 
@@ -77,6 +78,7 @@ def signed_attributes(raw, reason):
     for tag, content, _ in found:
         need(tag == SEQUENCE, reason)
         kind, held = parts(content, reason, (OID, SET))
+        tokens.object_identifier(kind, reason)
         need(kind[1] not in values, reason)
         values[kind[1]] = held[1]
     return values
@@ -119,9 +121,10 @@ def response(raw, request, covered, anchor):
     form = 'RSA token form'
     kind, wrapped = parts(token[0][1], form, (OID, CONTEXT_0))
     signed = parts(wrapped[1], form, (SEQUENCE,))[0][1]
-    version, _, encapsulated, certificates, signers = parts(
+    version, digest_algorithms, encapsulated, certificates, signers = parts(
         signed, form, (INTEGER, SET, SEQUENCE, CONTEXT_0, SET))
     need(version[1] == b'\x03', form)
+    tokens.digest_identifiers(digest_algorithms[1], form)
     content_type, content = parts(encapsulated[1], form, (OID, CONTEXT_0))
     need(kind[1] == tokens.SIGNED_DATA and content_type[1] == tokens.TST_INFO, form)
     content = parts(content[1], form, (OCTETS,))[0][1]
@@ -147,7 +150,7 @@ def response(raw, request, covered, anchor):
     tokens.algorithm_protection(value, hashing[1], signing[1], 'RSA signed attributes')
     need(value[tokens.MESSAGE_DIGEST] == b'\x04\x20' + hashlib.sha256(content).digest(),
          'RSA message digest')
-    need(value.get(SIGNING_CERTIFICATE) ==
+    need(SIGNING_CERTIFICATE_V2 not in value and value.get(SIGNING_CERTIFICATE) ==
          oid('301a301830160414') + hashlib.sha1(embedded).digest(), 'RSA certificate identifier')
     tokens.in_order(attributes[1], 'RSA attribute order')
     tokens.values_in_order(value, 'RSA attribute order', 'RSA attribute order')

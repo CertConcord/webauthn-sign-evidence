@@ -170,6 +170,25 @@ test('the JWS signature and the first token each have a result at a validation t
     });
 });
 
+test('the JWS and RSA renewals read the actual record bytes', async context => {
+  const named = Object.fromEntries(Object.keys(vector.covered).map(name => [name, coveredBytes(name)]));
+  const admitted = jwsTimed.cases.find(({id}) => id === 'with-the-jws-key');
+  const other = chainInput(jwsTimed, admitted.evidence, named).record;
+  for (const name of ['another-snapshot', 'without-the-jws-key', 'snapshot-alone']) {
+    const {validationTime, evidence, expected} = jwsTimed.cases.find(({id}) => id === name);
+    const input = chainInput(jwsTimed, evidence, named);
+    const record = Buffer.from(input.record);
+    for (const key of ['buffer', 'byteOffset', 'byteLength'])
+      Object.defineProperty(record, key, {value: other[key]});
+    const shadowed = {...input, record};
+    await context.test(name, () => assert.deepEqual({
+      jwsSignature: jwsSignatureAt({snapshot, jwsKey, evidence: shadowed, validationTime,
+        deadline: jwsTimed.jwsDeadline}),
+      firstToken: firstTokenAt(validationTime, shadowed),
+    }, expected));
+  }
+});
+
 test('the JWS signature counts whatever the RSA token beside it is', async context => {
   assert.deepEqual([besideRsa.jwsDeadline, besideRsa.timestampDeadline], [vector.jwsDeadline, vector.timestampDeadline]);
   for (const {id, validationTime, snapshot: name, testDeadline, evidence, rsaTokenIsValid, expected} of besideRsa.cases)

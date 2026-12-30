@@ -4,6 +4,7 @@ import {readFileSync} from 'node:fs';
 import test from 'node:test';
 import {equationsOf, publicKeyOf, signatureOf, torsionGeneratorHex} from '../tools/synthetic-ed25519.mjs';
 import {inspectSyntheticOperation} from './evidence.mjs';
+import {ed25519PublicKey, verifyEd25519} from './ed25519-public-key.mjs';
 import {jwsSignatureAt} from './jws-signature.mjs';
 import {verifySyntheticTiledLogProof} from './log-proof.mjs';
 
@@ -67,6 +68,19 @@ test('the cases use each point of small order as R while the equation holds', ()
   const used = vector.cases.filter(item => item.equations.withoutCofactor && !item.expected)
     .map(item => signatureOf(item, Buffer.from(item.message)).subarray(0, 32).toString('hex'));
   assert.deepEqual(used.sort(), boundary.smallOrderPoints.map(item => item.publicKeyHex).sort());
+});
+
+test('the Ed25519 R check uses the actual signature bytes', () => {
+  const goodR = publicKeyOf(0);
+  for (const item of vector.cases.filter(item => item.equations.withoutCofactor && !item.expected)) {
+    const message = Buffer.from(item.message);
+    const signature = signatureOf(item, message);
+    const other = Buffer.concat([goodR, signature.subarray(32)]);
+    for (const key of ['buffer', 'byteOffset', 'byteLength'])
+      Object.defineProperty(signature, key, {value: other[key]});
+    const key = ed25519PublicKey(publicKeyOf(item.keyTorsion), 'test key');
+    assert.equal(verifyEd25519(message, key, signature), false, item.id);
+  }
 });
 
 test('a signature that meets the equation without the cofactor also meets the one with it', () => {

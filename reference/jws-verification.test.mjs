@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import test from 'node:test';
-import {jwsSignatureAt, renewalContents} from './jws-signature.mjs';
+import {jwsSignatureAt, readJws, renewalContents} from './jws-signature.mjs';
 import {restoreSyntheticOuterEvidence} from './outer-evidence.mjs';
 import {chainInput, revocationInput, tokenChain} from './token-chain.mjs';
 
@@ -12,6 +12,38 @@ const anyInput = load('ed25519-public-key-boundary.json').anyInputSignature;
 const base64 = value => Buffer.from(value, 'base64');
 const jwsOf = name => Buffer.from(restoreSyntheticOuterEvidence(base64(vector.snapshotsBase64[name]))
   .compactJwsBytes()).toString('latin1');
+
+test('readJws requires bytes', () => {
+  assert.throws(() => readJws(jws.compactAscii), TypeError);
+});
+
+const compact = Buffer.from(jws.compactAscii, 'ascii');
+const parsed = {signingInput: Buffer.from(jws.signingInputAscii, 'ascii'),
+  signature: Buffer.from(jws.signatureHex, 'hex')};
+
+test('readJws reads a plain Uint8Array', () => {
+  assert.deepEqual(readJws(new Uint8Array(compact)), parsed);
+});
+
+test('readJws uses the bytes of a Uint8Array subclass', () => {
+  class CompactBytes extends Uint8Array {
+    toString() { throw new Error('The reader must use the bytes'); }
+  }
+  assert.deepEqual(readJws(new CompactBytes(compact)), parsed);
+});
+
+test('readJws uses the actual Buffer range when its properties are shadowed', () => {
+  const padded = Buffer.alloc(compact.length + 2);
+  compact.copy(padded, 1);
+  const bytes = padded.subarray(1, -1);
+  Object.defineProperties(bytes, {
+    buffer: {value: new ArrayBuffer(padded.length)},
+    byteOffset: {value: 0},
+    byteLength: {value: padded.length},
+    length: {value: 3},
+  });
+  assert.deepEqual(readJws(bytes), parsed);
+});
 
 const inputOf = item => ({
   snapshot: base64(vector.snapshotsBase64[item.snapshot]), jwsKey: Buffer.from(vector.keysSpkiDerHex[item.key], 'hex'),

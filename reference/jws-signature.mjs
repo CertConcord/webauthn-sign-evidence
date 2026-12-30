@@ -2,6 +2,7 @@
 import {readCoveredRecord, readRenewalRecord} from './covered-record.mjs';
 import {ed25519SpkiPublicKey, verifyEd25519} from './ed25519-public-key.mjs';
 import {restoreSyntheticOuterEvidence} from './outer-evidence.mjs';
+import {byteView} from './native-bytes.mjs';
 import {isValidationTime, tokenChain, withRecord} from './token-chain.mjs';
 
 // Base64url without padding has one text for each byte string; Node.js also decodes others.
@@ -14,7 +15,7 @@ function base64url(text) {
 // Reads a compact JWS whose protected header has the one member alg with the value EdDSA. This is
 // narrower than RFC 7515. The signing input is the received text, so white space in the header stays.
 export function readJws(bytes) {
-  const parts = bytes.toString('latin1').split('.');
+  const parts = byteView(bytes).toString('latin1').split('.');
   if (parts.length !== 3) throw new TypeError('A compact JWS has three parts');
   const [header, , signature] = parts.map(base64url);
   const {alg, ...others} = readCoveredRecord(header);
@@ -35,7 +36,8 @@ function verifies({signingInput, signature}, spki) {
 }
 
 // Reads the snapshot, root and JWS key from covered bytes; other bytes hold none of them.
-export function renewalContents(bytes, snapshot) {
+export function renewalContents(input, snapshot) {
+  const bytes = byteView(input);
   if (bytes.equals(snapshot)) return {snapshot: bytes};
   try {
     return readRenewalRecord(bytes);

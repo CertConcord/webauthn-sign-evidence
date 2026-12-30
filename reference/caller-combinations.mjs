@@ -1,4 +1,4 @@
-// Shared by the test and the builder of the rule pairs of the callers; no reference module imports it.
+// Shared by the test and the builder of the rule pairs of the callers.
 import {readFileSync} from 'node:fs';
 import {countsAt, firstTokenAt, operationSignatureAt, readFirst, rsaRootOf, verified} from './timed-callers.mjs';
 import {chainInput, revocationInput} from './token-chain.mjs';

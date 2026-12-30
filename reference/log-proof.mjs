@@ -421,7 +421,7 @@ function logTrust(policy, noteField, noteName) {
     throw new TypeError('Unsupported log signature scheme');
   if (scheme === 'ml-dsa-87') {
     const at = policy.at;
-    const maxFutureSkew = policy.maxFutureSkew === undefined ? 30 : policy.maxFutureSkew;
+    const {maxFutureSkew = 30} = policy;  // Read once, as the other members.
     if (!Number.isSafeInteger(at) || at < 0)
       throw new TypeError('ML-DSA-87 log policy requires a nonnegative integer time');
     if (!Number.isSafeInteger(maxFutureSkew) || maxFutureSkew < 0)
@@ -481,12 +481,13 @@ export function verifySyntheticRecordLogProof(recordBytes, proof, policy) {
   return tiledLogProof(syntheticRecordLogEntry, recordBytes, proof, policy);
 }
 
-function tiledLogProof(logEntry, loggedBytes, proof, policy) {
+function tiledLogProof(logEntry, loggedBytes, proof, policy, seen = {}) {
   if (proof === null || typeof proof !== 'object' ||
       policy === null || typeof policy !== 'object')
     throw new TypeError('Proof and independent log policy are required');
   const {trust, noteBytes: previousCheckpointNoteBytes} = logTrust(policy,
     'previousCheckpointNoteBytes', 'previous checkpoint');
+  seen.publicKeyRawHex = trust.publicKeyRawHex;
   const expectedEntry = logEntry(loggedBytes);
   const index = proof.entryIndex;
   const current = signedCheckpoint(proof.checkpointNoteBytes, trust);
@@ -540,12 +541,13 @@ export function verifySyntheticOlderRecordLogProof(recordBytes, proof, laterCons
   return olderLogProof(syntheticRecordLogEntry, recordBytes, proof, laterConsistencyPathHex, policy);
 }
 
-function olderLogProof(logEntry, loggedBytes, proof, laterConsistencyPathHex, policy) {
+function olderLogProof(logEntry, loggedBytes, proof, laterConsistencyPathHex, policy, seen = {}) {
   if (proof === null || typeof proof !== 'object' ||
       policy === null || typeof policy !== 'object')
     throw new TypeError('Proof and independent log policy are required');
   const {trust, noteBytes: acceptedCheckpointNoteBytes} = logTrust(policy,
     'acceptedCheckpointNoteBytes', 'accepted checkpoint');
+  seen.publicKeyRawHex = trust.publicKeyRawHex;
   const expectedEntry = logEntry(loggedBytes);
   const index = proof.entryIndex;
   const older = signedCheckpoint(proof.checkpointNoteBytes, trust);
@@ -582,16 +584,17 @@ function olderLogProof(logEntry, loggedBytes, proof, laterConsistencyPathHex, po
 // Runs one step of a key change and returns its result with both of its checkpoints.
 function keyChangeStep(logEntry, loggedBytes, step) {
   const {proof, policy, laterConsistencyPathHex} = step ?? {};
+  const seen = {};  // The key that the step verified with, so that the policy is not read again.
   if (laterConsistencyPathHex === undefined) {
-    const result = tiledLogProof(logEntry, loggedBytes, proof, policy);
-    return {result,
+    const result = tiledLogProof(logEntry, loggedBytes, proof, policy, seen);
+    return {result, seen,
       from: {size: result.previousSize, time: result.previousCheckpointTimestamp,
         sha256: result.previousCheckpointSha256},
       to: {size: result.currentSize, time: result.checkpointTimestamp,
         sha256: result.checkpointSha256}};
   }
-  const result = olderLogProof(logEntry, loggedBytes, proof, laterConsistencyPathHex, policy);
-  return {result,
+  const result = olderLogProof(logEntry, loggedBytes, proof, laterConsistencyPathHex, policy, seen);
+  return {result, seen,
     from: {size: result.checkpointSize, time: result.checkpointTimestamp,
       sha256: result.checkpointSha256},
     to: {size: result.acceptedSize, time: result.acceptedCheckpointTimestamp,
@@ -617,6 +620,8 @@ function logKeyChange(logEntry, loggedBytes, oldKeyStep, newKeyStep) {
   const after = keyChangeStep(logEntry, loggedBytes, newKeyStep);
   if (before.to.time === undefined || after.from.time === undefined)
     throw new TypeError('A log key change requires two ML-DSA-87 steps');
+  if (before.seen.publicKeyRawHex === after.seen.publicKeyRawHex)
+    throw new TypeError('The two steps of a log key change have the same key');
   if (before.to.sha256 !== after.from.sha256)
     throw new TypeError('The two steps of a log key change do not share one checkpoint');
   // Two signatures over one tree do not contradict each other in either order.

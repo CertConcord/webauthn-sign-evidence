@@ -5,9 +5,10 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import test from 'node:test';
 import {fileURLToPath} from 'node:url';
-import {jwsSignatureAt} from './jws-signature.mjs';
+import {jwsSignatureAt, renewalContents} from './jws-signature.mjs';
 import {afterKeyEnd, evidenceBytes} from './log-key-end.mjs';
 import {keyEndResult} from './log-key-end-combinations.mjs';
+import {latestTime} from './fixed-timestamp-token.mjs';
 import {configured, coverage, coverageAt, vector as logTime} from './log-time.mjs';
 import {countsAt, firstTokenAt, operationSignatureAt, verified} from './timed-callers.mjs';
 import {chainInput, isValidationTime, revocationInput, revocationsAt, tokenChain} from './token-chain.mjs';
@@ -212,6 +213,23 @@ test('each caller reads each member of the evidence once', () => {
   }
 });
 
+test('covered bytes in a Uint8Array give the result of the same bytes in a Buffer', () => {
+  const plain = evidence => ({...evidence, record: new Uint8Array(evidence.record)});
+  const rsa = stated('rsa-token'), jwsItem = stated('jws-signature');
+  const calls = [
+    read => firstTokenAt(rsa.validationTime, read(inputOf(timed, rsa, snapshotAndRoot))),
+    read => jwsSignatureAt({
+      snapshot: base64(jwsVerified.snapshotsBase64[jwsItem.snapshot]),
+      jwsKey: Buffer.from(jwsVerified.keysSpkiDerHex[jwsItem.key], 'hex'),
+      evidence: read(inputOf(jwsVerified, jwsItem, {})), validationTime: jwsItem.validationTime,
+      deadline: jwsVerified.jwsDeadline}),
+  ];
+  for (const call of calls) assert.equal(call(plain), call(evidence => evidence));
+  for (const other of ['text', {byteLength: 1, buffer: new ArrayBuffer(1), byteOffset: 0}])
+    assert.throws(() => renewalContents(other, Buffer.alloc(1)),
+      {name: 'TypeError', message: 'The covered bytes are no bytes'});
+});
+
 test('a time without a zone does not depend on the time zone of the machine', async context => {
   const REVOKED = '2027-01-01T00:00:00Z', logKey = stated('log-key-end');
   const HOUR = 3600_000, GENTIME = '2026-12-01T00:00:00Z';
@@ -314,4 +332,74 @@ test('a deadline and an end of trust decide to the microsecond on the token of a
     logKey.validationTime, logEvidence).join(' ');
   assert.equal(endedAt(text(token + 1n)), 'counts');
   assert.match(endedAt(text(token)), /after-the-deadline/);
+});
+
+test('a fact and its certificate are read once, and so is the configured accuracy', () => {
+  const at = '2027-09-01T00:00:00Z';
+  const rsa = stated('rsa-token'), logKey = stated('log-key-end');
+  const reads = {};
+  const [certificate] = Object.values(revoked.certificatesDerBase64);
+  const facts = () => [counted({certificate: base64(certificate), revokedAt: '2028-01-01T00:00:00Z', reason: 1,
+    invalidityDate: '2028-01-01T00:00:00Z'}, reads, '')];
+  const once = {certificate: 1, revokedAt: 1, reason: 1, invalidityDate: 1};
+  firstTokenAt(rsa.validationTime, inputOf(timed, rsa, snapshotAndRoot), undefined, facts());
+  assert.deepEqual(reads, once);
+  for (const name of Object.keys(reads)) delete reads[name];
+  revocationsAt(at, facts());
+  assert.deepEqual(reads, once);
+  for (const name of Object.keys(reads)) delete reads[name];
+  const source = configured(logKey.timeSource);
+  assert.equal(coverageAt(logKey.proof, counted(source, reads, ''), logKey.validationTime,
+    evidenceBytes(logKey.evidence)).join(' '),
+    coverageAt(logKey.proof, source, logKey.validationTime, evidenceBytes(logKey.evidence)).join(' '));
+  assert.equal(reads.accuracyMicros, 1);
+});
+
+test('a list of facts is read by its indices, and a configured accuracy is a nonnegative integer', () => {
+  const at = '2027-09-01T00:00:00Z';
+  const own = Object.assign([undefined], {[Symbol.iterator]: () => [][Symbol.iterator]()});
+  assert.throws(() => revocationsAt(at, own), TypeError);
+  const time = {genTimeMicros: 5n, accuracyMicros: null};
+  assert.deepEqual([0, 1.0, 2 ** 53].map(value => latestTime(time, value)), [5n, 6n, 2n ** 53n + 5n]);
+  for (const value of [-1, -1n, 0.5, '1', true])
+    assert.throws(() => latestTime(time, value), TypeError);
+});
+
+test('a member that throws gives the refusal of the rule that reads it, and is not read before', () => {
+  const boom = {enumerable: true, get() { throw new Error('read failed'); }};
+  const trap = (object, name) => Object.defineProperty(Array.isArray(object) ? [...object] : {...object}, name, boom);
+  const checkpoint = stated('checkpoint-signature'), logKey = stated('log-key-end');
+  assert.equal(countsAt(verified[checkpoint.signature], trap(inputOf(timed, checkpoint, previousCheckpoint), 'record'),
+    checkpoint.validationTime), 'checkpoint-record');
+  assert.equal(coverageAt(logKey.proof, configured(logKey.timeSource), logKey.validationTime,
+    trap(evidenceBytes(logKey.evidence), 'record')).join(' '), 'time-record');
+  const chained = load('timestamp-token-chain.json'), item = chained.cases.find(({id}) => id === 'two-tokens');
+  const input = {...chainInput(chained, {record: 'operation', ...item}, {operation}),
+    validationTime: item.validationTime, deadline: chained.classicalDeadline};
+  const second = link => ({...input, chain: [input.chain[0], link]});
+  assert.equal(tokenChain({...input, chain: trap(input.chain, 1)}).result, 'renewal-record');
+  assert.equal(tokenChain(second(trap(input.chain[1], 'record'))).result, 'renewal-record');
+  // The first link does not cover the renewal, so the token of the second link is not needed.
+  const other = {...input.chain[0], token: Buffer.from('x')};
+  assert.equal(tokenChain({...input, chain: [other, trap(input.chain[1], 'token')]}).result, 'token-not-covered');
+  // The anchors before it match both roots.
+  assert.equal(tokenChain({...input, trusted: trap(input.trusted, 2)}).result, 'counts');
+  // The results alone would not show a read whose error is swallowed, so the reads are counted.
+  const reads = {};
+  const slots = (list, path) => list.reduce((copy, value, index) => Object.defineProperty(copy, index, {enumerable: true,
+    get() { reads[path + index] = (reads[path + index] ?? 0) + 1; return value; }}), new Array(list.length));
+  const links = input.chain.map((link, index) => counted(link, reads, `link${index}.`));
+  assert.equal(tokenChain({...input, chain: slots(links, 'chain'), trusted: slots(input.trusted, 'root')}).result,
+    'counts');
+  assert.deepEqual(reads, {chain0: 1, chain1: 1, 'link0.token': 1, 'link1.token': 1, 'link1.record': 1,
+    root0: 1, root1: 1});
+  for (const name of Object.keys(reads)) delete reads[name];
+  assert.equal(tokenChain({...input, chain: [{...input.chain[0], token: Buffer.from('x')},
+    counted(input.chain[1], reads, 'link1.')]}).result, 'token-not-covered');
+  assert.deepEqual(reads, {'link1.record': 1});
+  // A hole among the anchors matches no root and hides none after it.
+  const [one, two, three] = input.trusted;
+  assert.equal(tokenChain({...input, trusted: [one, , two, three]}).result, 'counts');  // eslint-disable-line no-sparse-arrays
+  for (const changed of [{chain: {...input.chain, length: 2}}, {trusted: {...input.trusted, length: 3}}])
+    assert.throws(() => tokenChain({...input, ...changed}), TypeError);
 });

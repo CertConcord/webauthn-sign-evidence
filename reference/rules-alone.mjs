@@ -1,5 +1,5 @@
-// Shared by the tests that evaluate each rule of a caller on its own; no reference module imports it.
-// It uses the functions that read tokens and records, and not the decision on a chain.
+// Shared by the tests that evaluate each rule of a caller on its own. It uses the functions that
+// read tokens and records, and not the decision on a chain.
 import assert from 'node:assert/strict';
 import {readTokenRenewalRecord} from './covered-record.mjs';
 import {checkFixedToken, elements, latestTime, withinValidity} from './fixed-timestamp-token.mjs';

@@ -5,7 +5,7 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import test from 'node:test';
 import {fileURLToPath} from 'node:url';
-import {chainInput, revocationInput, tokenChain} from './token-chain.mjs';
+import {chainInput, revocationInput, revocationsAt, tokenChain} from './token-chain.mjs';
 
 const read = name => readFileSync(new URL('../vectors/' + name, import.meta.url));
 const path = new URL('../vectors/revocation-fact-forms.json', import.meta.url);
@@ -43,4 +43,10 @@ test('the builder of the vector gives the same bytes again', () => {
   } finally {
     rmSync(directory, {recursive: true, force: true, maxRetries: 10});
   }
+});
+
+test('a list of facts with a missing element is refused, as one with undefined', () => {
+  for (const facts of [Array(1), [undefined], 'facts', new Set()])
+    assert.throws(() => revocationsAt('2027-01-01T00:00:00Z', facts), TypeError);
+  assert.deepEqual(revocationsAt('2027-01-01T00:00:00Z', []), []);
 });

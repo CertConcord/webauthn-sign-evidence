@@ -1,6 +1,6 @@
-// Shared by the tests of the callers with a validation time; no reference module imports it. The
-// callers of the RSA token, the operation signature and the two checkpoint signatures. That of the
-// JWS signature is in jws-signature.mjs.
+// Shared by the tests of the callers with a validation time. The callers of the RSA token, the
+// operation signature and the two checkpoint signatures. That of the JWS signature is in
+// jws-signature.mjs.
 import assert from 'node:assert/strict';
 import {X509Certificate, createHash} from 'node:crypto';
 import {readFileSync} from 'node:fs';
@@ -11,7 +11,8 @@ import {renewalContents} from './jws-signature.mjs';
 import {restoreSyntheticLogProofArtifact, verifySyntheticTiledLogProof} from './log-proof.mjs';
 import {restoreSyntheticOuterEvidence} from './outer-evidence.mjs';
 import {readRsaResponse} from './rsa-timestamp-response.mjs';
-import {isAfterRevocation, isValidationTime, renewalLimits, revocationsAt, tokenChain, withRecord} from './token-chain.mjs';
+import {isAfterRevocation, isValidationTime, renewalLimits, revocationsAt, tokenChain, tokenChainWithFacts,
+  withRecord} from './token-chain.mjs';
 
 const read = name => readFileSync(new URL('../vectors/' + name, import.meta.url));
 const load = name => JSON.parse(read(name));
@@ -66,8 +67,9 @@ export function firstTokenAt(validationTime, evidence, deadline = timed.timestam
   const held = renewalContents(record, stored);
   if (!held.snapshot?.equals(stored)) return 'snapshot-not-covered';
   if (!held.root?.equals(root.raw)) return 'root-not-covered';
-  const chain = tokenChain({...withRecord(evidence, record), validationTime, revocations,
-    deadline: earliest([deadline, ...limits, ...certificates.map(endOf)])});
+  // The facts are those read above; reading them again could give others.
+  const chain = tokenChainWithFacts({...withRecord(evidence, record), validationTime,
+    deadline: earliest([deadline, ...limits, ...certificates.map(endOf)])}, facts);
   if (chain.result !== 'counts') return chain.result;
   return chain.latest < first.genTimeMicros ? 'earlier-than-the-first-token' : 'counts';
 }
@@ -130,9 +132,9 @@ export const verified = {
 export function countsAt({noteSha256}, evidence, validationTime) {
   if (!isValidationTime(validationTime)) return 'validation-time-form';
   if (evidence === undefined) return 'no-coverage';
-  const record = evidence.record;  // Read once, so that the record checked here is the one that the chain covers.
-  let held;
+  let record, held;
   try {
+    record = evidence.record;  // Read once, so that the record checked here is the one that the chain covers.
     held = readCheckpointRecord(record);
   } catch {
     return 'checkpoint-record';

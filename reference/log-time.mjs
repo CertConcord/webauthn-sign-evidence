@@ -1,4 +1,4 @@
-// Shared by the tests that decide on the time of a log checkpoint; no reference module imports it.
+// Shared by the tests that decide on the time of a log checkpoint.
 import assert from 'node:assert/strict';
 import {createHash, createPublicKey, verify} from 'node:crypto';
 import {readFileSync} from 'node:fs';
@@ -103,8 +103,9 @@ export function coverage(proofName, timeSource, verificationTime, checked, previ
     return 'not-a-time-source';
   if (timeSource.operatorIndependent !== true) return 'operator-not-independent';
   if (policy.signatureScheme !== 'ml-dsa-87') return 'not-ml-dsa-87';
-  if (timeSource.accuracyMicros === undefined) return 'accuracy-not-configured';
-  if (timeSource.accuracyMicros < 1000000) return 'accuracy-below-one-second';
+  const {accuracyMicros} = timeSource;  // Read once for both checks and the sum.
+  if (accuracyMicros === undefined) return 'accuracy-not-configured';
+  if (accuracyMicros < 1000000) return 'accuracy-below-one-second';
   let result;
   try {
     result = verifierOf(covered)(coveredBytes(covered), proof, policy);
@@ -117,7 +118,7 @@ export function coverage(proofName, timeSource, verificationTime, checked, previ
   const time = inPrevious ? result.previousCheckpointTimestamp : result.checkpointTimestamp;
   checked?.({publicKeyRawHex: policy.publicKeyRawHex, time: BigInt(time) * 1000000n,
     note: inPrevious ? policy.previousCheckpointNoteBytes : proof.checkpointNoteBytes});
-  const latest = BigInt(time) * 1000000n + BigInt(timeSource.accuracyMicros);
+  const latest = BigInt(time) * 1000000n + BigInt(accuracyMicros);
   return latest < utcMicros(vector.classicalDeadline) ? 'counts' : 'not-before-the-deadline';
 }
 export const configured = source => source && {...source,

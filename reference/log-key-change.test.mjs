@@ -112,3 +112,22 @@ test('every signature line has the key and the time that the note name gives', (
     }), name);
   }
 });
+
+test('one key is no change of the key', () => {
+  const [{call, oldKey, newKey}] = vector.cases;
+  const before = step(call, vector.oldKeyPolicy, oldKey);
+  // Both steps under the old key: each of them verifies by itself.
+  const same = step(call, vector.oldKeyPolicy, {...newKey, to: newKey.from});
+  assert.throws(() => verifySyntheticLogKeyChange(jws, before, before),
+    {name: 'TypeError', message: 'The two steps of a log key change have the same key'});
+  assert.throws(() => verifySyntheticLogKeyChange(jws, same, same),
+    {name: 'TypeError', message: 'The two steps of a log key change have the same key'});
+});
+
+test('the future skew of a policy is read once', () => {
+  const [{call, oldKey}] = vector.cases;
+  const {proof, policy} = step('tiled', vector.oldKeyPolicy, call === 'tiled' ? oldKey : {from: oldKey.from, to: oldKey.to});
+  let reads = 0;
+  verifySyntheticTiledLogProof(jws, proof, {...policy, get maxFutureSkew() { reads++; return 30; }});
+  assert.equal(reads, 1);
+});

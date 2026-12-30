@@ -1,6 +1,7 @@
-// Shared by the tests that read ML-DSA-87 timestamp tokens; no reference module imports it.
+// Shared by the tests that read ML-DSA-87 timestamp tokens.
 import assert from 'node:assert/strict';
 import {X509Certificate, createHash, verify} from 'node:crypto';
+import {byteView} from './native-bytes.mjs';
 
 const digest = (algorithm, value) => createHash(algorithm).update(value).digest('hex');
 
@@ -8,7 +9,7 @@ const digest = (algorithm, value) => createHash(algorithm).update(value).digest(
 // and the number of elements.
 export function elements(bytes) {
   const result = [];
-  for (let rest = bytes; rest.length !== 0;) {
+  for (let rest = byteView(bytes); rest.length !== 0;) {
     assert((rest[0] & 0x1f) !== 0x1f, 'DER tag form');
     let length = rest[1];
     let header = 2;
@@ -116,6 +117,14 @@ export function objectIdentifier(node) {
     /^(?:(?!80)(?:[89a-f][0-9a-f])*[0-7][0-9a-f])+$/.test(node.content.toString('hex')));
 }
 
+// DigestAlgorithms is retained without selecting an algorithm from it.
+export function checkDigestIdentifiers(content) {
+  for (const node of elements(content)) {
+    assert.equal(node.tag, 0x30);
+    objectIdentifier(elements(node.content)[0]);
+  }
+}
+
 // The content of a BIT STRING: the number of unused bits, which are zero, and the bits.
 function checkBits(content) {
   assert(content[0] <= 7 && (content.at(-1) & (1 << content[0]) - 1) === 0);
@@ -137,6 +146,9 @@ function checkName(node) {
         /^[A-Za-z0-9 '()+,\-./:=?]+$/.test(value.content.toString('latin1')), 'name string',
       () => [0x14, 0x1c, 0x1e].includes(value.tag) && 'certificate-name-string');
     }
+    // DER writes the elements of a SET OF in the order of their bytes. This comes after the
+    // strings, so that a name with a string that is not read is still reported as not read.
+    assert(attributes.every(({raw}, index) => index === 0 || Buffer.compare(attributes[index - 1].raw, raw) <= 0));
   }
 }
 
@@ -281,6 +293,7 @@ export function checkPurpose(afterPublicKey, {rsa = false} = {}) {
     assert(critical && only(only(value, 0x30), 0x06).toString('hex') === TIMESTAMPING);
     for (const node of list) {
       const [type, ...parts] = elements(node.content);
+      objectIdentifier(type);
       assert(PROCESSED.includes(rawHex(type)) || parts.length === 1);
     }
   } catch {
@@ -416,6 +429,9 @@ function statedAccuracy(node) {
 // decides. policyAccuracyMicros is what the caller has configured for this TSA, and it
 // is used only if the token states no accuracy.
 export function latestTime({genTimeMicros, accuracyMicros}, policyAccuracyMicros = null) {
+  // A negative accuracy would put the latest time before genTime.
+  if (policyAccuracyMicros !== null && !(Number.isInteger(policyAccuracyMicros) && policyAccuracyMicros >= 0))
+    throw new TypeError('A configured accuracy is a nonnegative integer of microseconds');
   const accuracy = accuracyMicros ?? policyAccuracyMicros;
   return accuracy === null ? null : genTimeMicros + BigInt(accuracy);
 }
@@ -491,7 +507,7 @@ function imprintLimit(node) {
 
 // Reads the synthetic tokens of this package for its tests. It is not a general RFC 3161
 // verifier. It does not read requests, policies, serial numbers, the nonce value, the set of
-// digest algorithms or the values of signed attributes other than content-type,
+// digest algorithms beyond their OID encoding, or the values of signed attributes other than content-type,
 // message-digest, the certificate identifier and the algorithm protection. It returns the
 // signer certificate, and the validity periods of this certificate and of the root in this
 // order, which the caller applies with withinValidity. The error can name one of the limits: one
@@ -506,9 +522,10 @@ export function checkFixedToken(token, coveredBytes, anchorBytes) {
   const dataParts = elements(signedData.content);
   check(hasTags(dataParts, 0x02, 0x31, 0x30, 0xa0, 0x31), 'DER structure',
     () => signedDataLimit(dataParts));
-  const [dataVersion, , encapsulated, certificates, signerInfos] = dataParts;
+  const [dataVersion, digestAlgorithms, encapsulated, certificates, signerInfos] = dataParts;
   // RFC 5652 section 5.1: 3 for content that is not id-data
   assert.equal(rawHex(dataVersion), '020103', 'signed data version');
+  named('DER structure', () => checkDigestIdentifiers(digestAlgorithms.content));
   const [eContentType, eContent] = open(encapsulated, 0x06, 0xa0);
   assert.equal(rawHex(eContentType), TST_INFO, 'eContentType');
   const [{content: info}] = open(eContent, 0x04);
@@ -548,6 +565,7 @@ export function checkFixedToken(token, coveredBytes, anchorBytes) {
   const attributes = new Map(attributeNodes.map(node => {
     assert.equal(node.tag, 0x30, 'DER structure');
     const [type, values] = open(node, 0x06, 0x31);
+    named('DER structure', () => objectIdentifier(type));
     return [rawHex(type), values.content];
   }));
   assert.equal(attributes.size, attributeNodes.length, 'repeated attribute');

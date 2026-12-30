@@ -210,11 +210,11 @@ export function extractSyntheticSignRequestFraming(sourceBytes) {
   });
 }
 
-// The v6 tag and W3C PR #2078 name the extension previewSign5. YubicoLabs v7
-// (previewSign7) encodes support as [available, unavailable] lists, which are
-// the same CBOR as a valid v6 [parents, children] list with the opposite
-// meaning. Only the negotiated identifier tells them apart, so support is
-// decoded for the pinned v6 identifier alone.
+// The v6 tag and the W3C PR #2078 head reviewed on 2026-11-27 name the
+// extension previewSign5. YubicoLabs v7 (previewSign7) can encode support as
+// [available, unavailable], the same CBOR as a valid v6 [parents, children]
+// list with the opposite meaning. Only the negotiated identifier tells them
+// apart, so support is decoded for the pinned v6 identifier alone.
 export const V6_EXTENSION_IDENTIFIER = 'previewSign5';
 
 export class SupportIdentifierError extends TypeError {

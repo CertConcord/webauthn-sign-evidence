@@ -709,7 +709,8 @@ def with_whole_tokens(vector):
     whole = {}
     for name, item in vector['tokens'].items():
         if 'of' in item:
-            raw = with_changes(decode(whole[item['of']]['tokenDerBase64']), item['changes'])
+            # A missing change list leaves the bytes as they are; the checks of the statements name the token.
+            raw = with_changes(decode(whole[item['of']]['tokenDerBase64']), item.get('changes', []))
             item = {**item, 'tokenDerBase64': base64.b64encode(raw).decode()}
         whole[name] = item
     return {**vector, 'tokens': whole}
@@ -880,10 +881,10 @@ def first_token_case(item, vector=timed, first=None, snapshot=SNAPSHOT):
     """The RSA token at a validation time. A test can give another result of its reader."""
     time_form(item.get('validationTime'))
     root = rsa_root(item)
-    first, now = first or first_token(root, snapshot), tokens.micros(item['validationTime'])
-    deadline = tokens.micros(item.get('deadline', timed['timestampDeadline']))
     facts = revocation_facts(item, item['validationTime'],
                              vector if has_certificates(vector) else revoked)
+    first, now = first or first_token(root, snapshot), tokens.micros(item['validationTime'])
+    deadline = tokens.micros(item.get('deadline', timed['timestampDeadline']))
     need(now >= first['genTimeMicros'], 'validation before the RSA token')
     need(tokens.within_validity(first), 'validity of the RSA certificates')
     limits = revoked_limits(facts, first['certificate'], first['latest'])
@@ -1868,6 +1869,7 @@ REASONS = {
     'Short inclusion path': 'inclusion path length',
     'Tile does not reach signed checkpoint root': 'root from the tile',
     'The two steps of a log key change do not share one checkpoint': 'common checkpoint',
+    'The two steps of a log key change have the same key': 'same key',
     'Old log key signed a smaller tree later than the new log key signed a larger tree':
         'order across the keys',
     # log-time-coverage.json
@@ -1988,7 +1990,7 @@ REASONS = {
     'token-signer-algorithm': 'signer algorithm', 'token-signer-identifier': 'signer identifier',
     'token-tag-form': 'tag form', 'token-tsa': 'tsa',
     'token-unsigned-attributes': 'unsigned attributes',
-    'DER minimal integer': 'accuracy integer', 'DER structure': 'ordering|signed content',
+    'DER minimal integer': 'accuracy integer', 'DER structure': 'ordering|signed content|DER structure',
     'accuracy field order': 'accuracy order', 'accuracy range': 'accuracy range',
     'accuracy seconds': 'accuracy range', 'certificate chain': 'certificate chain',
     'content-type attribute': 'content type attribute', 'genTime': 'genTime',
@@ -2823,6 +2825,18 @@ def differences_named():
     return differences == [f'named.json cases {case["id"]}: vector token-chain no-token, reader log-key-ended']
 
 
+def der_structure_matches():
+    """Whether the comparison accepts the reader's DER structure reason for that vector rule."""
+    global GROUPS
+    kept = GROUPS
+    case = {'id': 'malformed-identifier', 'result': 'refused', 'rule': 'DER structure'}
+    GROUPS = {'structure.json': ({'cases': [case]}, {'cases': lambda item: need(False, 'DER structure')}, [])}
+    try:
+        return compare() == ({('structure.json', 'cases', case['id']): 'DER structure'}, [])
+    finally:
+        GROUPS = kept
+
+
 def without(value, name):
     return {member: part for member, part in value.items() if member != name}
 
@@ -3034,6 +3048,37 @@ def long_reason_refused():
     facts = '[{"certificate":"first","revokedAt":"2027-01-01T00:00:00Z","reason":' + '1' * 4301 + '}]'
     call = GROUPS['revocation-fact-forms.json'][1]['cases']
     return refusal_of(call, {**fact_forms['cases'][0], 'revocationsJson': facts}) == 'form of the revocations'
+
+
+def token_without_changes_read():
+    """Whether a token of another one without its changes is built, so that the comparison can name it."""
+    tokens_of = {'whole': {'tokenDerBase64': 'AAE='}, 'part': {'of': 'whole'}}
+    try:
+        return with_whole_tokens({'tokens': tokens_of})['tokens']['part']['tokenDerBase64'] == 'AAE='
+    except KeyError:
+        return False
+
+
+def facts_read_before_the_response():
+    """Whether wrong facts are the reason of a case whose RSA response is refused too."""
+    global first_token
+    def refused(*_):
+        raise Refused('RSA message digest')
+    kept, first_token = first_token, refused
+    item = {'validationTime': timed['firstToken'][0]['validationTime'], 'revocations': 7}
+    try:
+        return refusal_of(first_token_case, item) == 'form of the revocations'
+    finally:
+        first_token = kept
+
+
+def signature_line_form_refused():
+    """Whether a signature that is no base64 text is a wrong signature line, as for the other reader."""
+    policy = transition_policies['ml-dsa-87']
+    note = decode(ed25519['previousCheckpointBase64'])
+    body = note[:note.index(b'\n\n') + 2]
+    line = f'\u2014 {policy["keyName"]} ***\n'.encode()
+    return refusal_of(lambda item: reader.checkpoint(item, policy), body + line) == 'signature line'
 
 
 def differences_of(file, group, case):
@@ -3271,6 +3316,79 @@ def first_token_to_the_microsecond():
         for item, time, refused in others for later in (-1, 0, 1, 400, 999, 1000))
 
 
+def with_attribute(element, addition):
+    """The DER element with the addition at the end of its signed attributes, and with the lengths written again."""
+    long = element[1] - 0x80 if element[1] > 0x80 else 0
+    content = element[2 + long:]
+    if element[0] == 0xa0 and content[0] == 0x30 and content[2] == 0x06:
+        body = content + addition
+    elif element[0] & 0x20:
+        children, at = [], 0
+        while at < len(content):
+            count = content[at + 1] - 0x80 if content[at + 1] > 0x80 else 0
+            size = 2 + count + (int.from_bytes(content[at + 2:at + 2 + count], 'big') if count else content[at + 1])
+            children.append(content[at:at + size])
+            at += size
+        body = b''.join(with_attribute(child, addition) for child in children)
+    else:
+        return element
+    if body == content:
+        return element
+    size = len(body)
+    length = bytes([size]) if size < 0x80 else bytes([0x81, size]) if size < 0x100 else b'\x82' + size.to_bytes(2, 'big')
+    return element[:1] + length + body
+
+
+def second_identifier_refused():
+    """Whether a SigningCertificateV2 beside the SigningCertificate of the RSA token is refused."""
+    item = rsa['cases'][0]
+    altered = with_attribute(decode(item['responseDerBase64']),
+                             bytes.fromhex('3011060b2a864886f70d010910022f31023000'))
+    try:
+        responses.response(altered, decode(item['requestDerBase64']), decode(rsa['coveredBase64'][item['covered']]),
+                           decode(rsa['rootsDerBase64'][item['root']]))
+    except Refused as refusal:
+        return str(refusal) == 'RSA certificate identifier'
+    return False
+
+
+def name_order_refused():
+    """Whether two attributes of one set in a name are read in the order of DER only."""
+    common, organization = (bytes.fromhex(f'300806035504{kind}0c0161') for kind in ('03', '0a'))
+    for attributes, refused in ((common + organization, False), (organization + common, True)):
+        try:
+            tokens.certificate_name(bytes([0x30, 0x16, 0x31, 0x14]) + attributes, 'name')
+        except Refused:
+            if not refused:
+                return False
+        else:
+            if refused:
+                return False
+    return True
+
+
+def configured_accuracy_form():
+    """Whether a configured accuracy is a nonnegative integer of microseconds, however it is written."""
+    result = {'genTimeMicros': 5, 'accuracyMicros': None}
+    for value in (-1, 0.5, True, '1'):
+        try:
+            tokens.latest_time(result, value)
+            return False
+        except ValueError:
+            pass
+    return [tokens.latest_time(result, value) for value in (0, 1.0, 2**53)] == [5, 6, 2**53 + 5]
+
+
+def one_key_refused():
+    """Whether two steps with one key are no change of the key."""
+    step = key_change_step(key_change['cases'][0], 'oldKey')
+    try:
+        reader.key_change(step, step)
+    except Refused as refusal:
+        return str(refusal) == 'same key'
+    return False
+
+
 def empty_matrix_refused():
     """Whether a support list with its Boolean and no range is refused, whichever the Boolean."""
     for flag in (True, False):
@@ -3428,8 +3546,12 @@ def main():
             (exchange_named, 'two exchanged results are not named'),
             (constant_refused, 'NaN or a member that is there twice is not refused in a vector'),
             (other_rule_refused, 'another rule in a case of TWO_RULES is not a difference'),
+            (der_structure_matches, 'the DER structure reason is a difference for the DER structure rule'),
             (types_compared, 'two values of different JSON types are equal'),
             (long_reason_refused, 'a reason of 4301 digits is not a wrong form'),
+            (token_without_changes_read, 'a token without its changes ends the comparison'),
+            (facts_read_before_the_response, 'the RSA response is read before the revocation facts'),
+            (signature_line_form_refused, 'a signature that is no base64 is not a wrong signature line'),
             (constant_in_a_fact, 'NaN in the facts of a case is not refused'),
             (errors_counted, 'a case that ends with an error is counted as a result'),
             (errors_named, 'a case that the reader cannot use is not named'),
@@ -3440,6 +3562,10 @@ def main():
             (time_forms_refused, 'another form of a validation time is not the reason'),
             (early_time_refused, 'a log proof is not refused at a time before 1970'),
             (first_token_to_the_microsecond, 'the time of the RSA token is not compared to the microsecond'),
+            (second_identifier_refused, 'a second certificate identifier is not refused'),
+            (name_order_refused, 'attributes out of the order of DER are not refused'),
+            (one_key_refused, 'a change to the same key is not refused'),
+            (configured_accuracy_form, 'a configured accuracy of another form is not refused'),
             (empty_matrix_refused, 'a support list without a range is not refused'),
             (time_of_the_caller, 'the validation time is not that of the caller')):
         if not check():

@@ -1,5 +1,5 @@
-// Shared by the tests whose example callers read covered records; no reference module imports it.
-// Every error message is the name of the broken rule. A record that breaks one covers nothing.
+// Shared by the tests whose example callers read covered records. Every error message is the name
+// of the broken rule. A record that breaks one covers nothing.
 import {jsonMarks, nestedTooDeeply} from './json-text.mjs';
 
 const utf8 = new TextDecoder('utf-8', {fatal: true, ignoreBOM: true});

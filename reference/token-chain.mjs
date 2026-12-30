@@ -1,4 +1,4 @@
-// Shared by the tests that decide on chains of timestamp tokens; no reference module imports it.
+// Shared by the tests that decide on chains of timestamp tokens.
 import assert from 'node:assert/strict';
 import {X509Certificate} from 'node:crypto';
 import {readTokenRenewalRecord} from './covered-record.mjs';
@@ -13,13 +13,19 @@ import {checkFixedToken, elements, integer, isBefore, latestTime, limits, object
 // knows about revoked TSA certificates; without it nothing is checked for revocation. unread is
 // true if the chain stops at a token whose first failing rule is a limit of the reader. It is no
 // result: the token can be valid or false, and nothing counts because of it.
-export function tokenChain(input) {
+export const tokenChain = input => chainResultOf(input);
+
+// tokenChain for a caller that has already read the facts with revocationsAt at this validation
+// time: they are not read again, and input.revocations is not used.
+export const tokenChainWithFacts = (input, facts) => chainResultOf(input, facts);
+
+function chainResultOf(input, facts) {
   // Read once, and before anything else of the input.
   const {validationTime} = input;
   if (!isValidationTime(validationTime))
     return {result: 'validation-time-form', latest: undefined, unread: false};
   const seen = {};
-  return {result: decide(input, validationTime, seen), latest: seen.latest, unread: seen.unread === true};
+  return {result: decide(input, validationTime, seen, facts), latest: seen.latest, unread: seen.unread === true};
 }
 
 // The evidence with a record that the caller has read, which is not read a second time.
@@ -96,12 +102,16 @@ export function isValidationTime(value) {
 export function revocationsAt(validationTime, facts = []) {
   if (!isValidationTime(validationTime))
     throw new TypeError('The validation time of the revocations is not in whole seconds of UTC');
-  return facts.map(fact => {
+  if (!Array.isArray(facts)) throw new TypeError('The revocations are no array');
+  // By index, so that a hole is a missing fact, which map would leave out without a word.
+  return Array.from({length: facts.length}, (_, at) => {
+    const fact = facts[at];
     if (Object.keys(fact).some(name => !factMembers.includes(name)))
       throw new TypeError('Unknown member of a revocation');
     const {reason, invalidityDate, revokedAt} = fact;
-    const certificate = new X509Certificate(fact.certificate);
-    if (!certificate.raw.equals(fact.certificate)) throw new TypeError('Not one certificate');
+    const given = fact.certificate;  // Read once, so that the bytes parsed are the bytes compared.
+    const certificate = new X509Certificate(given);
+    if (!certificate.raw.equals(given)) throw new TypeError('Not one certificate');
     // 7 is not assigned, and 8 takes a certificate off a list.
     if (reason !== undefined && ![0, 1, 2, 3, 4, 5, 6, 9, 10].includes(reason))
       throw new TypeError('Not the reason code of a revocation');
@@ -120,16 +130,28 @@ export const isAfterRevocation = (facts, signer, latest) => facts.some(fact =>
 export const renewalLimits = (facts, signer) => facts.filter(fact =>
   !fact.keepsEarlierTokens && sameKey(fact.key, keyOf(signer.raw))).map(({limit}) => limit);
 
-function decide({record, chain, lastRoot, trusted, deadline, revocations}, validationTime, seen) {
-  let facts;
+// Calls read once, at the first use, so that an error comes from the rule that needs the value.
+const readOnce = read => {
+  let held;
+  return () => (held ??= {value: read()}).value;
+};
+
+function decide({record, chain, lastRoot, trusted, deadline, revocations}, validationTime, seen, facts) {
   try {
-    facts = revocationsAt(validationTime, revocations);
+    facts ??= revocationsAt(validationTime, revocations);
   } catch {
     return 'revocation-form';
   }
   if (chain.length === 0) return 'no-token';
-  // A link is read once: its record names the root and is what its token covers.
-  const links = chain.map(link => link && {token: link.token, record: link.record});
+  // The reads by index below would also take an object with a length.
+  if (!Array.isArray(chain)) throw new TypeError('The chain is no array');
+  // Each link and each member of it is read once, and only when a rule needs it: its record names
+  // the root and is what its token covers.
+  const links = Array.from({length: chain.length}, (_, at) => {
+    const link = readOnce(() => chain[at]);
+    const token = readOnce(() => link().token), covered = readOnce(() => link().record);
+    return {get token() { return token(); }, get record() { return covered(); }};
+  });
   let renewals;
   try {
     renewals = links.slice(1).map(link => readTokenRenewalRecord(link.record));
@@ -139,8 +161,10 @@ function decide({record, chain, lastRoot, trusted, deadline, revocations}, valid
   if (!renewals.every(({token}, index) => token.equals(links[index].token)))
     return 'token-not-covered';
   const roots = [...renewals.map(renewal => renewal.root), lastRoot];
-  const anchors = trusted.slice();  // Each anchor is read once, for all roots.
-  if (!roots.every(named => anchors.some(anchor => anchor.equals(named))))
+  // Each anchor is read once, for all roots, and only if the anchors before it do not match.
+  if (!Array.isArray(trusted)) throw new TypeError('The trusted roots are no array');
+  const anchors = Array.from({length: trusted.length}, (_, at) => readOnce(() => trusted[at]));
+  if (!roots.every(named => anchors.some((anchor, at) => at in trusted && anchor().equals(named))))  // Not a hole.
     return 'root-not-trusted';
   let previous;
   const times = [];

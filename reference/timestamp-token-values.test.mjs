@@ -71,6 +71,30 @@ test('the TSTInfo of an RSA response has its fields in DER and names the signer'
   assert(held.equals(certificate));
 });
 
+// Changes that the response cannot show, as its signature is over the unchanged TSTInfo.
+test('the TSTInfo of an RSA response has an accuracy of one second and no extensions', () => {
+  const hex = vector.rsaTstInfos[0].tstInfoHex, bytes = Buffer.from(hex, 'hex');
+  const read = tstInfo => readRsaTstInfo(tstInfo, covered, subject);
+  assert.doesNotThrow(() => read(bytes));
+  assert.equal(hex.split('3003020101').length, 2);
+  // The sequence with other content, and with its length written again.
+  const [outer] = elements(bytes);
+  const sequence = hexContent => {
+    const content = Buffer.from(hexContent, 'hex'), size = content.length;
+    const length = size < 0x80 ? [size] : size < 0x100 ? [0x81, size] : [0x82, size >> 8, size & 0xff];
+    return Buffer.concat([Buffer.from([0x30, ...length]), content]);
+  };
+  const content = outer.content.toString('hex');
+  assert.deepEqual(sequence(content), bytes);
+  const refused = (hexContent, what) =>
+    assert.throws(() => read(sequence(hexContent)), {message: 'token-form'}, what);
+  // Two seconds, zero seconds, one millisecond without seconds, and one second with one millisecond.
+  for (const accuracy of ['3003020102', '3003020100', '3003800101', '3006020101800101'])
+    refused(content.replace('3003020101', accuracy), accuracy);
+  // An extensions field [1] after the last member, empty and with one extension.
+  for (const extensions of ['a100', 'a10b300906032a030404020500']) refused(content + extensions, extensions);
+});
+
 test('a changed TSTInfo in an RSA response fails the message digest', async context => {
   for (const {id, changes, expected} of vector.rsa)
     await context.test(id, () => gives(expected, () => readRsaResponse({

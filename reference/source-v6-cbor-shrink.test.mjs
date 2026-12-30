@@ -85,3 +85,41 @@ test('growth after admission retains the original fixed CBOR byte range', () => 
     assert.equal(input[input.length - 1], 0xff, name);
   }
 });
+
+// Each of the two length checks around the copy, on its own.
+test('a map that shrinks before its copy is refused without a copy, and one that shrinks during it is refused', () => {
+  const initial = Buffer.from(vector.requestMapHex, 'hex');
+  const originalAlloc = Buffer.alloc, originalSet = Uint8Array.prototype.set;
+  // Uint8Array.prototype inherits set, so the property that the test adds there is removed again.
+  assert.equal(Object.hasOwn(Uint8Array.prototype, 'set'), false);
+  const resizable = () => {
+    const backing = new ArrayBuffer(initial.length, {maxByteLength: initial.length});
+    const input = new Uint8Array(backing);
+    input.set(initial);
+    return {backing, input};
+  };
+  let {backing, input} = resizable(), copies = 0;
+  Buffer.alloc = function(size, ...args) {
+    if (size === initial.length) backing.resize(initial.length - 1);
+    return originalAlloc.call(this, size, ...args);
+  };
+  Uint8Array.prototype.set = function(...args) { copies++; return originalSet.apply(this, args); };
+  try {
+    assert.throws(() => decodeSyntheticSignRequest(input), /changed during snapshot/);
+  } finally {
+    Buffer.alloc = originalAlloc;
+    delete Uint8Array.prototype.set;
+  }
+  assert.equal(copies, 0);
+  ({backing, input} = resizable());
+  Uint8Array.prototype.set = function(...args) {
+    originalSet.apply(this, args);
+    if (args[0].buffer === backing) backing.resize(initial.length - 1);  // All bytes are copied by now.
+  };
+  try {
+    assert.throws(() => decodeSyntheticSignRequest(input), /changed during snapshot/);
+  } finally {
+    delete Uint8Array.prototype.set;
+  }
+  assert.equal(Uint8Array.prototype.set, originalSet);
+});

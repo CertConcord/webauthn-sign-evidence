@@ -64,3 +64,15 @@ test('child self attestation fallback and historical PSCP format gate stay disti
   assert.throws(() => chooseDraftChildAttestationFormat({preferredFormat: 'packed'}),
     /self-attestation finding/);
 });
+
+test('a list with a missing element is refused', () => {
+  const hole = [-7, , -9];  // eslint-disable-line no-sparse-arrays
+  for (const list of [[Array(1)], [hole], [[-7], Array(1)]])
+    assert.throws(() => decodeDraftSupportList(list), {name: 'TypeError', message: /nonempty signed 32-bit/});
+  const support = decodeDraftSupportList([[-7], [-7]]);
+  assert.throws(() => chooseDraftSigningAlgorithm(-7, [-7, , -9], support),  // eslint-disable-line no-sparse-arrays
+    {name: 'TypeError', message: /candidate algorithms/});
+  // The list is read by its indices, not by an iterator of its own.
+  const own = Object.assign(['bad'], {[Symbol.iterator]: () => [-7][Symbol.iterator]()});
+  assert.throws(() => decodeDraftSupportList([own]), {name: 'TypeError', message: /nonempty signed 32-bit/});
+});

@@ -1,5 +1,5 @@
-// Shared by the tests that decide on the time of a log checkpoint after the end of trust in
-// the log key; no reference module imports it.
+// Shared by the tests that decide on the time of a log checkpoint after the end of trust in the log
+// key.
 import {readFileSync} from 'node:fs';
 import {utcMicros} from './fixed-timestamp-token.mjs';
 import {readLogTimeRecord} from './covered-record.mjs';
@@ -21,9 +21,9 @@ export function afterKeyEnd(decided, trustedUntil, validationTime, evidence) {
   if (validationTime === undefined) return ['no-validation-time'];
   if (utcMicros(validationTime) <= utcMicros(trustedUntil)) return ['counts'];
   if (evidence === undefined) return ['log-key-ended'];
-  const record = evidence.record;  // Read once, so that the record checked here is the one that the chain covers.
-  let held;
+  let record, held;
   try {
+    record = evidence.record;  // Read once, so that the record checked here is the one that the chain covers.
     held = readLogTimeRecord(record);
   } catch {
     return ['time-record'];

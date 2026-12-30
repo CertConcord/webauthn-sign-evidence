@@ -5,6 +5,7 @@ import test from 'node:test';
 import {inspectSyntheticOperation} from './evidence.mjs';
 import {checkFixedToken, isBefore, latestTime, utcMicros, withinValidity} from './fixed-timestamp-token.mjs';
 import {afterKeyEnd} from './log-key-end.mjs';
+import {tokenChain} from './token-chain.mjs';
 import {earliest, endOf, firstTokenAt} from './timed-callers.mjs';
 
 const read = name => readFileSync(new URL('../vectors/' + name, import.meta.url));
@@ -122,4 +123,20 @@ test('a stated time of any other form is an error and not another time', () => {
     assert.throws(() => isBefore(0n, text), TypeError, String(text));
   }
   assert.throws(() => afterKeyEnd({}, '2027-06-01', '2027-09-01T00:00:00Z'), TypeError);
+});
+
+test('a configured accuracy is a nonnegative integer, and a chain takes none', () => {
+  const bare = {genTimeMicros: 0n, accuracyMicros: null};
+  assert.equal(latestTime(bare, 0), 0n);
+  for (const accuracy of [-1, 0.5, '1', 1n, NaN]) {
+    assert.throws(() => latestTime(bare, accuracy), TypeError, String(accuracy));
+    // Also beside a stated accuracy, which alone decides the time.
+    assert.throws(() => latestTime({...bare, accuracyMicros: 1}, accuracy), TypeError, String(accuracy));
+  }
+  const chain = id => {
+    const {token} = byId(id);
+    return tokenChain({record: covered[token.covered], chain: [{token: base64(token.tokenDerBase64)}],
+      lastRoot: anchor, trusted: [anchor], validationTime: '2027-01-01T00:00:00Z', deadline: '2027-01-01T00:00:00Z'}).result;
+  };
+  assert.deepEqual([chain('renewal-with-accuracy'), chain('renewal-without-accuracy')], ['counts', 'outside-its-certificates']);
 });

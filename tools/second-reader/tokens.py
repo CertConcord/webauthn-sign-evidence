@@ -163,8 +163,10 @@ def for_timestamping(after_key, rsa=False):
         need(len(purposes) == 1 and purposes[0][1], reason)
         need(only(only(purposes[0][0], SEQUENCE, reason), OID, reason) == TIMESTAMPING, reason)
         for _, content, _ in listed:  # An extension that is not processed has no critical flag.
-            kind, *held = elements(content)
-            need(kind[:2] in [(OID, known) for known in PROCESSED] or len(held) == 1, reason)
+            parts = elements(content)
+            need(parts, reason)
+            identifier = object_identifier(parts[0], reason)
+            need(identifier in PROCESSED or len(parts) == 2, reason)
         reason = 'certificate key usage'
         usages = extension_values(listed, KEY_USAGE, reason)
         need(len(usages) <= 1, reason)
@@ -208,6 +210,17 @@ def object_identifier(element, reason):
     return content
 
 
+def digest_identifiers(content, reason):
+    try:
+        for tag, held, _ in elements(content):
+            need(tag == SEQUENCE, reason)
+            identifiers = elements(held)
+            need(identifiers, reason)
+            object_identifier(identifiers[0], reason)
+    except Refused:
+        raise Refused(reason) from None
+
+
 def certificate_name(raw, reason):
     sets = elements(only(raw, SEQUENCE, reason))
     need(sets, reason)
@@ -226,6 +239,7 @@ def certificate_name(raw, reason):
                 value.decode('utf-8')
             else:
                 need(re.fullmatch(rb"[A-Za-z0-9 '()+,\-./:=?]+", value), reason)
+        in_order(content, reason)
 
 
 def read_extensions(content, reason, rsa):
@@ -357,6 +371,7 @@ def signed_attributes(content):
         need(tag == SEQUENCE, 'attribute form')
         parts = elements(attribute)
         need(tags(parts) == [OID, SET], 'attribute form')
+        object_identifier(parts[0], 'DER structure')
         need(parts[0][1] not in found, 'repeated attribute')
         found[parts[0][1]] = parts[1][1]
     return found
@@ -505,6 +520,7 @@ def token(raw, covered, anchor):
     need_read(0xa1 not in tags(parts), 'CRL field', {'crls': lambda: tags(parts[3:]) == [0xa0, 0xa1, SET]})
     need(tags(parts[3:]) == [0xa0, SET], 'certificates')
     need(parts[0][1] == b'\x03', 'signed data version')
+    digest_identifiers(parts[1][1], 'DER structure')
     content = elements(parts[2][1])
     need(tags(content) == [OID, 0xa0] and content[0][1] == TST_INFO, 'token form')
     info = only(content[1][1], OCTETS, 'token form')
@@ -557,6 +573,11 @@ def token(raw, covered, anchor):
 
 def latest_time(result, policy_accuracy=None):
     """The latest creation time, or None if neither the token nor the policy has an accuracy."""
+    if policy_accuracy is not None:
+        whole = type(policy_accuracy) is int or type(policy_accuracy) is float and policy_accuracy.is_integer()
+        if not (whole and policy_accuracy >= 0):
+            raise ValueError('a configured accuracy is a nonnegative integer of microseconds')
+        policy_accuracy = int(policy_accuracy)
     accuracy = result['accuracyMicros']
     if accuracy is None:
         accuracy = policy_accuracy

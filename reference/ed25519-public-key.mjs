@@ -1,5 +1,6 @@
 import {createPublicKey, verify} from 'node:crypto';
 import {types} from 'node:util';
+import {byteView} from './native-bytes.mjs';
 
 const p = 2n ** 255n - 19n;
 const spkiPrefix = Buffer.from('302a300506032b6570032100', 'hex');
@@ -82,6 +83,7 @@ export function ed25519PublicKey(rawBytes, name) {
 // equation without the cofactor. Only some versions of Node.js then refuse an R of small order,
 // so this function refuses it in all of them.
 export function verifyEd25519(message, key, signature) {
+  signature = byteView(signature);
   const r = decodePoint(signature.subarray(0, 32));
   return r !== null && !hasSmallOrder(r) && verify(null, message, key, signature);
 }

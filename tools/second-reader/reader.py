@@ -152,6 +152,7 @@ def checkpoint(note, policy):
         name, value = line[2:].split(' ')
         need(name and '+' not in name and not any(ord(c) in WHITE_SPACE for c in name),
              'key name form')
+        need(re.fullmatch('[A-Za-z0-9+/]+={0,2}', value), 'signature line')
         signature = from_base64(value, 'signature base64')
         need(len(signature) >= 4, 'signature length')
         need((name, signature[:4]) not in seen, 'repeated signature')
@@ -317,7 +318,7 @@ def log_proof(logged, proof, policy, previous_note, entry=log_entry):
     index = check_entry(entry, logged, proof, size, root)
     check_consistency(old_size, old_root, size, root, path_nodes(proof['consistencyPathHex']))
     return {'index': index, 'from': (old_size, old_time, previous_note),
-            'to': (size, time, proof['checkpointNote'])}
+            'to': (size, time, proof['checkpointNote']), 'key': policy['publicKeyRawHex']}
 
 
 def older_log_proof(logged, proof, path, policy, accepted_note, entry=log_entry):
@@ -330,12 +331,13 @@ def older_log_proof(logged, proof, path, policy, accepted_note, entry=log_entry)
     index = check_entry(entry, logged, proof, size, root)
     check_consistency(size, root, accepted_size, accepted_root, path_nodes(path))
     return {'index': index, 'from': (size, time, proof['checkpointNote']),
-            'to': (accepted_size, accepted_time, accepted_note)}
+            'to': (accepted_size, accepted_time, accepted_note), 'key': policy['publicKeyRawHex']}
 
 
 def key_change(before, after):
     """Takes the results of the step of the old key and of the step of the new key."""
     need(None not in (before['to'][1], after['from'][1]), 'step without a time')
+    need(before['key'] != after['key'], 'same key')
     need(before['to'][2] == after['from'][2], 'common checkpoint')
     for old_size, old_time, _ in (before['from'], before['to']):
         for size, time, _ in (after['from'], after['to']):

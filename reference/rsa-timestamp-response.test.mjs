@@ -114,3 +114,38 @@ test('the TSTInfo of an RSA token has one second of accuracy, no extensions and 
   assert.throws(() => read(yearZero), /token-form/);
   assert.throws(() => timeMicros('00000101000000Z'), /genTime/);
 });
+
+// The DER element with the addition at the end of the first element that the test finds, and with
+// the lengths of the elements around it written again.
+function extended(element, found, addition) {
+  const long = element[1] > 0x80 ? element[1] - 0x80 : 0;
+  const content = element.subarray(2 + long);
+  const write = body => {
+    const length = body.length < 0x80 ? [body.length] :
+      body.length < 0x100 ? [0x81, body.length] : [0x82, body.length >> 8, body.length & 0xff];
+    return Buffer.concat([Buffer.from([element[0], ...length]), body]);
+  };
+  if (found(element[0], content)) return write(Buffer.concat([content, addition]));
+  if (!(element[0] & 0x20)) return element;
+  const children = [];
+  for (let at = 0; at < content.length;) {
+    const count = content[at + 1] > 0x80 ? content[at + 1] - 0x80 : 0;
+    const size = 2 + count + (count ? content.readUIntBE(at + 2, count) : content[at + 1]);
+    children.push(content.subarray(at, at + size));
+    at += size;
+  }
+  const changed = children.map(child => extended(child, found, addition));
+  return changed.every((child, index) => child === children[index]) ? element : write(Buffer.concat(changed));
+}
+
+test('a SigningCertificateV2 beside the SigningCertificate is refused', () => {
+  const item = vector.cases[0], stored = inputs(item);
+  const messageDigest = Buffer.from('06092a864886f70d010904', 'hex');
+  const signedAttributes = (tag, content) => tag === 0xa0 && content[0] === 0x30 && content[2] === 0x06 &&
+    content.includes(messageDigest);
+  const second = Buffer.from('3011060b2a864886f70d010910022f31023000', 'hex');
+  const response = extended(stored.response, signedAttributes, second);
+  assert.equal(response.length >= stored.response.length + second.length, true);
+  // The rule comes before the signature, which the added attribute breaks as well.
+  assert.throws(() => readRsaResponse({...stored, response}), /certificate-identifier/);
+});

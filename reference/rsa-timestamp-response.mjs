@@ -1,6 +1,6 @@
-// Shared by the tests that read the RSA timestamp responses; no reference module imports it.
+// Shared by the tests that read the RSA timestamp responses.
 import {X509Certificate, createHash, createPublicKey, verify} from 'node:crypto';
-import {certificateForm, checkAlgorithmProtection, checkPurpose, checkValueCounts, elements,
+import {certificateForm, checkAlgorithmProtection, checkDigestIdentifiers, checkPurpose, checkValueCounts, elements,
   inOrder, integer, objectIdentifier, timeMicros} from './fixed-timestamp-token.mjs';
 
 const digest = (algorithm, value) => createHash(algorithm).update(value).digest('hex');
@@ -12,6 +12,7 @@ const RSA = '300d06092a864886f70d0101010500';
 const CONTENT_TYPE = '06092a864886f70d010903';
 const MESSAGE_DIGEST = '06092a864886f70d010904';
 const SIGNING_CERTIFICATE = '060b2a864886f70d010910020c';
+const SIGNING_CERTIFICATE_V2 = '060b2a864886f70d010910022f';
 
 function must(condition, rule) {
   if (!condition) throw new Error(rule);
@@ -97,10 +98,11 @@ export function readRsaResponse({response, request, covered, root}) {
   const [type, wrapped] = fields(token.content, 'token-form', 0x06, 0xa0);
   must(rawHex(type) === SIGNED_DATA, 'token-form');
   const [signed] = fields(wrapped.content, 'token-form', 0x30);
-  const [dataVersion, , encapsulated, certificates, signers] =
+  const [dataVersion, digestAlgorithms, encapsulated, certificates, signers] =
     fields(signed.content, 'token-form', 0x02, 0x31, 0x30, 0xa0, 0x31);
   // RFC 5652 section 5.1: 3 for content that is not id-data
   must(rawHex(dataVersion) === '020103', 'token-form');
+  attempt('token-form', () => checkDigestIdentifiers(digestAlgorithms.content));
   const [contentType, content] = fields(encapsulated.content, 'token-form', 0x06, 0xa0);
   must(rawHex(contentType) === TST_INFO, 'token-form');
   const [{content: signedContent}] = fields(content.content, 'token-form', 0x04);
@@ -129,7 +131,9 @@ export function readRsaResponse({response, request, covered, root}) {
 
   const list = attempt('signed-attributes', () => elements(attributes.content)).map(node => {
     const [attribute] = fields(node.raw, 'signed-attributes', 0x30);
-    return fields(attribute.content, 'signed-attributes', 0x06, 0x31);
+    const pair = fields(attribute.content, 'signed-attributes', 0x06, 0x31);
+    attempt('signed-attributes', () => objectIdentifier(pair[0]));
+    return pair;
   });
   const values = new Map(list.map(([key, set]) => [rawHex(key), set.content.toString('hex')]));
   must(values.size === list.length, 'signed-attributes');
@@ -143,7 +147,8 @@ export function readRsaResponse({response, request, covered, root}) {
   must(values.get(MESSAGE_DIGEST) === '0420' + digest('sha256', signedContent), 'message-digest');
   // SigningCertificate with one ESSCertID that holds only the SHA-1 value (RFC 2634). The
   // value names the certificate; it is no evidence for it.
-  must(values.get(SIGNING_CERTIFICATE) === '301a301830160414' + digest('sha1', certificate.raw),
+  must(!values.has(SIGNING_CERTIFICATE_V2) &&
+    values.get(SIGNING_CERTIFICATE) === '301a301830160414' + digest('sha1', certificate.raw),
     'certificate-identifier');
   // Before the signature, so that changed copies of a stored response can test this rule.
   must(inOrder(elements(attributes.content)), 'attribute-order');

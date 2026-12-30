@@ -2,11 +2,47 @@
 
 What changed for consumers of this component, by public snapshot, newest first.
 
+## Draft 01 snapshot: empty timestamp certificate extensions
+
+- The second reader raised an error for an empty certificate extension entry in an RSA response and in a direct call of the purpose check. It now refuses the entry at the certificate purpose check, as the JavaScript reference reader does. A whole ML-DSA-87 token with such an entry is still refused earlier, at the form of the signer certificate.
+
+## Draft 01 snapshot: actual bytes, DER identifiers and dated upstream pins
+
+- Renewal record readers and DER splitting now take the actual TypedArray byte range through native getters. Shadowed buffer, offset and length properties could make JWS and RSA renewals count an unrelated record or let a damaged timestamp signature pass. The Ed25519 verifier also checks R from the actual signature bytes.
+- Both timestamp readers validate signed attribute type identifiers and the identifiers in the digest algorithm set as DER OBJECT IDENTIFIER contents. Empty, unterminated and non-minimal contents are refused with structural reasons, and the second reader gives the same reasons for a digest algorithm set that it cannot split. The RSA attribute readers apply the same check. The accuracy test comment now identifies one millisecond without seconds correctly.
+- `readJws` now requires a Uint8Array, including Buffer, and reads its actual bytes. Previously it accepted strings and rejected plain Uint8Array inputs.
+- An invalid extension type OID in an RSA response now fails at the certificate purpose check, before the certificate chain check.
+- The source record adds the 2026-12-29 W3C PR #2078 and YubicoLabs external-branch pins. The draft records their v7 changes and dates the earlier PR head references.
+
+## Draft 01 snapshot: reasons of the second reader
+
+- The second reader now gives the same reason as the first one for wrong revocation facts beside a refused RSA response, and for a signature line whose signature is no base64 text. A token of a vector that lacks its change list is named by the comparison, which ended with an error before. No result of the JavaScript reader and no vector changes.
+
+## Draft 01 snapshot: values read once and untested rules
+
+- `revocationsAt` read the certificate of each fact twice, for every caller of it. The example caller for the RSA token read the facts twice, once for the RSA token and once for the chain, and the one for the time of a log checkpoint read the configured accuracy three times. Each is now read once. Only values that change between reads, such as accessors, gave another result. `tokenChain` takes one argument as before; `tokenChainWithFacts` is new and takes facts that are already read.
+- The draft said that the verifier of a larger tree checks the number of path nodes before it calculates the root of the tile. It does so before it compares a root of such a tree, and the draft says that now. No result changes.
+- Tests now fail if one of the two length checks around the copy of a CBOR map is removed, or if the RSA reader takes another accuracy than one second or an extension in the `TSTInfo`.
+
+## Draft 01 snapshot: a member of the evidence that throws
+
+- If reading the record of the evidence throws, also because the evidence is `null`, the example callers for the checkpoint signatures and for the time of a log checkpoint after the end of trust in a log key give `checkpoint-record` and `time-record` again. `tokenChain` reads a later link of the chain and a trusted root only when a rule needs it, so an accessor among them that is not needed or that a rule catches no longer lets an exception out. In the snapshot before this one the exception left the caller. Other accessors that throw can still do so.
+
+## Draft 01 snapshot: keys, lists, certificate names and configured values
+
+- `verifySyntheticLogKeyChange` and `verifySyntheticRecordLogKeyChange` refuse two steps with one public key, as the second reader does. They accepted them before, although nothing showed a change of the key.
+- A list of revocation facts or of algorithms, the candidates too, with a missing element is refused, and so are facts that are no array. A missing element of a list of facts was left out without a word, and one of an algorithm list gave pairs with no number.
+- The example callers that read a renewal record take its bytes as a `Uint8Array` as well as a `Buffer`, and refuse anything that is neither.
+- The JavaScript readers read `maxFutureSkew` of a log policy once, as the other members.
+- The certificate reader takes the attributes of one set in a name only in the order of their bytes, as DER writes them, and so does the second reader. Both took either order.
+- A configured accuracy that is no nonnegative integer is an error. A negative one put the latest time of a token before its `genTime`. The draft now says that a chain takes no configured accuracy.
+- The RSA response reader and the second reader refuse a token with a `SigningCertificateV2` beside the `SigningCertificate`. They accepted it before, although the draft says that a token with the second version does not count. The draft also says now when the fields of the `TSTInfo` are checked. The reader did that already.
+
 ## Draft 01 snapshot: times to the microsecond, and evidence read once
 
 - The example callers and `tokenChain` now read the record, each link of the chain and each trusted root of the evidence once. Before, they checked the record that they read first and gave the chain the one that they read next, and `tokenChain` read a link again for its root and for the bytes its token covers, and the trusted roots again for each root. Evidence whose members can change between reads, such as an object with accessors, could count although neither value alone does. Parsed JSON cannot change in this way.
 - The second reader now refuses a support list with its Boolean and no range, as the reference does. It accepted it before, and for `false` it gave the pair of the list as supported.
-- A deadline and a `trustedUntil` keep their microseconds. Before, a part below one millisecond was dropped, so a token one microsecond before a deadline with such a part did not count. These times now have one form, UTC with at most six digits of a second, and any other text is a `TypeError`. An offset, a date alone and February 30 were accepted before and read as some time.
+- A deadline and a `trustedUntil` keep their microseconds. Before, a part below one millisecond was dropped, so a token one microsecond before a deadline with such a part did not count. These times now have one form, UTC with at most six digits of a second, and another text is a `TypeError` when a caller comes to compare it. The caller for a log key with an end of trust still gives `no-validation-time` without a validation time, whatever `trustedUntil` holds. An offset, a date alone and February 30 were accepted before and read as some time.
 - The RSA reader of `TSTInfo` refuses a time in the year 0000, as the reader of the ML-DSA-87 tokens and the second reader do.
 - The example caller for the RSA token compares the time of that token to the microsecond with the validation time and with the latest time of the first renewal token. Before, it first cut the time of the RSA token to a millisecond. A token that was later than the other time by less than one millisecond could therefore pass, and the result could be `counts` instead of `before-the-first-token` or `earlier-than-the-first-token`. Only an RSA token whose time has a part below one millisecond was affected, and no vector has one. The validity of its certificates, the deadline and the revocations were already decided without this loss.
 - `readRsaResponse` no longer returns `genTime`; `genTimeMicros` has the time in microseconds. No vector changes, and no signature was made. The second reader already compared to the microsecond and now checks this.
